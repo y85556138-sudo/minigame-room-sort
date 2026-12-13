@@ -1,0 +1,8 @@
+{
+  "deviceOrientation": "portrait",
+  "networkTimeout": {
+    "request": 10000
+  },
+  "showStatusBar": false,
+  "workers": ""
+}
