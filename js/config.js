@@ -110,6 +110,24 @@
     { id: 'frenzy',  name: '连击狂热', scoreMul: 2, comboBoost: true }  // 连击得分翻倍
   ];
 
+  // ---------- 皮肤：金币消费出口（留存钩子） ----------
+  // panel/slot: 场景面板与暂存槽底色；tint: 背景叠加色（空串为无叠加）
+  var SKINS = [
+    { id: 'cream',  name: '奶油原味', cost: 0,   panel: 'rgba(255,255,255,0.55)', slot: 'rgba(255,255,255,0.85)', tint: '' },
+    { id: 'mint',   name: '薄荷苏打', cost: 300, panel: 'rgba(228,255,240,0.62)', slot: 'rgba(240,255,248,0.92)', tint: 'rgba(64,224,170,0.10)' },
+    { id: 'sakura', name: '樱花奶霜', cost: 300, panel: 'rgba(255,235,244,0.62)', slot: 'rgba(255,244,250,0.92)', tint: 'rgba(255,120,180,0.10)' },
+    { id: 'galaxy', name: '星河蓝紫', cost: 500, panel: 'rgba(233,238,255,0.62)', slot: 'rgba(240,243,255,0.92)', tint: 'rgba(124,77,255,0.12)' }
+  ];
+
+  // ---------- 每日任务池：按日期种子抽 3 个 ----------
+  var TASK_POOL = [
+    { id: 'win2',    text: '完成 2 关',           target: 2, reward: 40 },
+    { id: 'combo4',  text: '达成一次 4 连击',     target: 1, reward: 40 },
+    { id: 'usetool', text: '使用 3 次道具',       target: 3, reward: 30 },
+    { id: 'fever1',  text: '触发 1 次狂热时刻',   target: 1, reward: 30 },
+    { id: 'daily1',  text: '完成 1 次每日挑战',   target: 1, reward: 50 }
+  ];
+
   function chapterOf(level) { return Math.floor((level - 1) / 10); }
   function themeOf(level)   { return THEMES[chapterOf(level) % THEMES.length]; }
   function variantOf(level) { return VARIANTS[chapterOf(level) % VARIANTS.length]; }
@@ -260,6 +278,8 @@
     ITEMS: ITEMS,
     THEMES: THEMES,
     VARIANTS: VARIANTS,
+    SKINS: SKINS,
+    TASK_POOL: TASK_POOL,
     chapterOf: chapterOf,
     themeOf: themeOf,
     variantOf: variantOf,
