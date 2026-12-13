@@ -272,8 +272,25 @@
     };
   }
 
+  // ---------- 广告位配置（上线前只需在微信后台申请 ID 后填入这里）----------
+  // 变现方式：纯 IAA（激励视频），无内购 —— 个人主体可走免版号路径。
+  // 合规：只在玩家主动点击「看视频得奖励」时播放，不强制弹插屏。
+  var ADS = {
+    enabled: true,                 // 总开关；未填真实 ID 时自动降级为「直接给奖励」，不影响试玩
+    rewardUnitId: 'adunit-REPLACE-ME', // 激励视频广告位 ID（微信公众平台 → 流量主 → 广告管理 创建）
+    // 使用场景：洗牌 / 提示 / 复活，均可在无广告时降级（保证不卡关）
+    scenes: {
+      shuffle: true,
+      hint: true,
+      revive: true
+    },
+    // 单次游戏会话内每个场景最多弹广告的次数（防止骚扰、保护留存）
+    maxPerScenePerSession: 8
+  };
+
   global.GameConfig = {
     DESIGN: DESIGN,
+    ADS: ADS,
     CATEGORIES: CATEGORIES,
     ITEMS: ITEMS,
     THEMES: THEMES,
