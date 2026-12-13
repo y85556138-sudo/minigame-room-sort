@@ -1,5 +1,7 @@
 /**
- * game.js — Room Sort 核心玩法 + 糖果风渲染 v2
+ * game.js — Room Sort 核心玩法 v3
+ * v3 新增：每10关换主题美术（6种风格）、章节玩法变体（冰冻/限时/幽灵/疯狂仓库）、
+ *         每日签到、连胜、图鉴成就、菜单与每日挑战、提示道具、音效升级
  * 原则：开场即玩、万物会动、反馈炸裂、一眼想点
  */
 (function (global) {
@@ -9,10 +11,13 @@
   var PF = global.Platform;
   var DESIGN = CFG.DESIGN;
 
-  var STATE = { PLAY: 0, WIN: 1, LOSE: 2 };
+  var STATE = { PLAY: 0, WIN: 1, LOSE: 2, MENU: 3, SIGN: 4 };
   var state = STATE.PLAY;
+  var menuPage = 0; // 菜单：0 主菜单 1 图鉴成就
+  var mode = 'level'; // 'level' | 'daily'
 
   var level = null;
+  var theme = CFG.THEMES[0];
   var sceneItems = [];
   var slots = [];
   var boxes = [];
@@ -22,24 +27,16 @@
   var time = 0, shake = 0, pulse = 0;
   var levelStartTime = 0, winTime = 0;
   var Progress = null;
-  var titleT = 9;      // 大标题计时（>2.6 即不显示）
-  var handT = 9;       // 引导手指计时
+  var titleT = 9;
+  var handT = 9;
   var goal = null;
   var stars = 0;
-  var tools = { left: 3 };
-
-  function loadProgress() {
-    Progress = PF.getStorage('room_sort_progress', {
-      maxLevel: 1, coins: 0, bestScore: 0, totalStars: 0
-    });
-    coins = Progress.coins || 0;
-  }
-  function saveProgress() {
-    Progress.coins = coins;
-    Progress.maxLevel = Math.max(Progress.maxLevel || 1, levelNum);
-    Progress.bestScore = Math.max(Progress.bestScore || 0, score);
-    PF.setStorage('room_sort_progress', Progress);
-  }
+  var tools = { undo: 3 };
+  var streak = 0;
+  var timeLeft = 0, lastTickSec = -1;
+  var ghostT = 0;
+  var loseReason = '';
+  var pendingSign = null; // { reward, day }
 
   var LAYOUT = {
     sceneTop: 150, sceneBottom: 790,
@@ -47,6 +44,30 @@
     boxTop: 945, boxH: 96,
     slotTop: 1110, slotSize: 104, slotGap: 8
   };
+
+  // ---------- 日期工具 ----------
+  function dateStr(d) { return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function todayStr() { return dateStr(new Date()); }
+  function yesterdayStr() { var d = new Date(); d.setDate(d.getDate() - 1); return dateStr(d); }
+
+  // ---------- 存档 ----------
+  function loadProgress() {
+    Progress = PF.getStorage('room_sort_progress', {
+      maxLevel: 1, coins: 0, bestScore: 0, totalStars: 0,
+      streak: 0, bestStreak: 0,
+      lastSignDate: '', signStreak: 0, totalSignDays: 0,
+      collectedCats: []
+    });
+    if (!Progress.collectedCats) Progress.collectedCats = [];
+    coins = Progress.coins || 0;
+    streak = Progress.streak || 0;
+  }
+  function saveProgress() {
+    Progress.coins = coins;
+    Progress.maxLevel = Math.max(Progress.maxLevel || 1, levelNum);
+    Progress.bestScore = Math.max(Progress.bestScore || 0, score);
+    PF.setStorage('room_sort_progress', Progress);
+  }
 
   function slotX(i) {
     var n = level ? level.slots : 7;
@@ -63,16 +84,44 @@
     return (DESIGN.W - 48 - 10 * (n - 1)) / n;
   }
 
-  // ---------- 关卡 ----------
+  // ---------- 每关随机目标 ----------
   var GOALS = [
     { id: 'combo3', text: '达成 3 次连击' },
     { id: 'fast',   text: '60 秒内完成' },
     { id: 'nolose', text: '不用道具通关' }
   ];
 
+  // ---------- 关卡 ----------
   function startLevel(num) {
+    mode = 'level';
     levelNum = num;
     level = CFG.makeLevel(num);
+    theme = level.theme;
+    buildScene();
+    applyVariant();
+    slots = new Array(level.slots).fill(null);
+    boxes = [];
+    for (var i = 0; i < level.catCount; i++) boxes.push({ catIndex: i, count: 0, done: false, pop: 0, jelly: 0 });
+    combo = 0; maxCombo = 0;
+    score = 0;
+    state = STATE.PLAY;
+    menuPage = 0;
+    anims = []; particles = []; floatTexts = []; confetti = [];
+    levelStartTime = time;
+    titleT = 0;
+    handT = (num <= 2) ? 0 : 9;
+    goal = (num <= 2) ? null : GOALS[(num - 1) % GOALS.length];
+    tools.undo = 3;
+    timeLeft = level.timeLimit || 0;
+    lastTickSec = -1;
+    ghostT = 0;
+    loseReason = '';
+  }
+
+  function startDaily() {
+    mode = 'daily';
+    level = CFG.makeDailyLevel(todayStr());
+    theme = level.theme;
     buildScene();
     slots = new Array(level.slots).fill(null);
     boxes = [];
@@ -82,10 +131,21 @@
     state = STATE.PLAY;
     anims = []; particles = []; floatTexts = []; confetti = [];
     levelStartTime = time;
-    titleT = 0;
-    handT = (num <= 2) ? 0 : 9;
-    goal = (num <= 2) ? null : GOALS[(num - 1) % GOALS.length];
-    tools.left = 3;
+    titleT = 0; handT = 9;
+    goal = { id: 'daily', text: '完成每日挑战赢金币' };
+    tools.undo = 3;
+    timeLeft = 0; ghostT = 0; loseReason = '';
+  }
+
+  // 变体初始化：冰封物品
+  function applyVariant() {
+    if (level.variant.id === 'ice' && level.iceCount > 0) {
+      var alive = sceneItems.slice();
+      CFG.shuffle(alive);
+      for (var i = 0; i < Math.min(level.iceCount, alive.length); i++) {
+        alive[i].ice = 2;
+      }
+    }
   }
 
   function buildScene() {
@@ -111,7 +171,7 @@
         scale: 0, appear: i * 0.03,
         rot: (Math.random() - 0.5) * 0.22,
         phase: Math.random() * Math.PI * 2,
-        squish: 0
+        squish: 0, ice: 0, glow: 0
       });
     }
   }
@@ -129,9 +189,45 @@
     return false;
   }
 
+  // ---------- 签到 ----------
+  function checkSignin() {
+    if (Progress.lastSignDate !== todayStr()) {
+      var prev = Progress.lastSignDate;
+      var newStreak = (prev === yesterdayStr()) ? (Progress.signStreak || 0) + 1 : 1;
+      var rewards = [20, 30, 40, 50, 60, 80, 100];
+      var reward = rewards[Math.min(newStreak - 1, 6)];
+      if (newStreak >= 7) reward += 60;
+      pendingSign = { reward: reward, day: newStreak };
+      state = STATE.SIGN;
+      return;
+    }
+    startLevel(Progress.maxLevel || 1);
+  }
+
+  function claimSign() {
+    coins += pendingSign.reward;
+    Progress.lastSignDate = todayStr();
+    Progress.signStreak = pendingSign.day;
+    Progress.totalSignDays = (Progress.totalSignDays || 0) + 1;
+    saveProgress();
+    PF.sounds.coin();
+    spawnBurst(DESIGN.W / 2, 620, theme.accents[0], 24);
+    floatTexts.push({ x: DESIGN.W / 2, y: 560, text: '+' + pendingSign.reward + ' 🪙', color: '#3D3A4B', life: 1.0, max: 1.0, size: 44, bounce: true });
+    pendingSign = null;
+    startLevel(Progress.maxLevel || 1);
+  }
+
   // ---------- 交互 ----------
   function handleInput(p) {
+    if (state === STATE.SIGN) {
+      if (hit(p, DESIGN.W / 2 - 200, 850, 400, 92)) claimSign();
+      return;
+    }
+    if (state === STATE.MENU) { menuClick(p); return; }
     if (state === STATE.WIN || state === STATE.LOSE) { resultClick(p); return; }
+
+    // 暂停按钮
+    if (hit(p, DESIGN.W - 66, 34, 46, 46)) { state = STATE.MENU; menuPage = 0; PF.sounds.pick(); return; }
 
     for (var s = 0; s < slots.length; s++) {
       if (hit(p, slotX(s), LAYOUT.slotTop, LAYOUT.slotSize, LAYOUT.slotSize) && slots[s]) {
@@ -148,7 +244,12 @@
         if (isCovered(i)) {
           PF.sounds.error(); shake = 7;
           it.squish = 1;
-          floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '被压住啦', color: '#FF6B6B', life: 0.7, max: 0.7, size: 26 });
+          floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '被压住啦', color: theme.accents[0], life: 0.7, max: 0.7, size: 26 });
+        } else if (it.ice > 0) {
+          it.ice--; it.squish = 1;
+          PF.sounds.ice(); PF.vibrate(false);
+          spawnBurst(it.x, it.y, '#BDE3FF', 10);
+          if (it.ice > 0) floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '再点一下！', color: '#4FC3F7', life: 0.7, max: 0.7, size: 24 });
         } else {
           pickItem(i);
         }
@@ -174,7 +275,7 @@
     for (var i = 0; i < CFG.CATEGORIES.length; i++) {
       if (CFG.CATEGORIES[i].id === it.catId) return CFG.CATEGORIES[i].color;
     }
-    return '#FF6B6B';
+    return theme.accents[0];
   }
 
   function returnSlot(s) {
@@ -186,7 +287,7 @@
       x: 80 + Math.random() * (DESIGN.W - 160),
       y: LAYOUT.sceneTop + 50 + Math.random() * 140,
       r: 50, layer: sceneItems.length + 1, alive: true,
-      scale: 0.4, appear: 0, rot: 0, phase: Math.random() * 6.28, squish: 0.6
+      scale: 0.4, appear: 0, rot: 0, phase: Math.random() * 6.28, squish: 0.6, ice: 0, glow: 0
     });
     PF.sounds.pick();
   }
@@ -210,34 +311,38 @@
     }
     var full = true;
     for (var k = 0; k < slots.length; k++) if (!slots[k]) { full = false; break; }
-    if (full) setTimeout(function () { if (state === STATE.PLAY) loseGame(); }, 350);
+    if (full) setTimeout(function () { if (state === STATE.PLAY) loseGame('full'); }, 350);
   }
 
   function clearGroup(idxs, box) {
-    var col = '#FF6B6B';
+    var col = theme.accents[0];
     idxs.forEach(function (s) {
       col = slots[s].color;
       anims.push({ type: 'vanish', t: 0, dur: 0.32, x: slotX(s) + LAYOUT.slotSize/2, y: LAYOUT.slotTop + LAYOUT.slotSize/2, emoji: slots[s].emoji, color: slots[s].color });
       slots[s] = null;
     });
     combo++; maxCombo = Math.max(maxCombo, combo);
-    var gain = 30 * combo;
+    var mul = level.variant.scoreMul || 1;
+    var gain = 30 * combo * mul;
     score += gain; coins += 2;
 
     if (box) {
       box.count += 3; box.pop = 1; box.jelly = 1;
-      if (box.count >= 6) box.done = true;
+      if (box.count >= 6) {
+        box.done = true;
+        collectCat(CFG.CATEGORIES[box.catIndex].id);
+      }
       anims.push({ type: 'tobox', t: 0, dur: 0.42, x0: DESIGN.W/2, y0: LAYOUT.slotTop, x1: boxX(box.catIndex) + boxW()/2, y1: LAYOUT.boxTop + LAYOUT.boxH/2, color: col, emoji: CFG.CATEGORIES[box.catIndex].emoji });
     }
 
-    floatTexts.push({ x: DESIGN.W/2, y: LAYOUT.slotTop - 46, text: '+' + gain, color: '#3D3A4B', life: 0.9, max: 0.9, size: 40 });
+    floatTexts.push({ x: DESIGN.W/2, y: LAYOUT.slotTop - 46, text: '+' + gain, color: theme.ink, life: 0.9, max: 0.9, size: 40 });
     if (combo >= 2) {
       pulse = 1;
       var ctext = ['', '', '连击 x2', '连击 x3', '超神 x4', '爆炸 x5'];
       floatTexts.push({ x: DESIGN.W/2, y: DESIGN.H * 0.42, text: ctext[Math.min(combo, 5)], color: comboColor(combo), life: 1.0, max: 1.0, size: 76, bounce: true });
     }
     spawnBurst(DESIGN.W/2, LAYOUT.slotTop, col, 18);
-    PF.sounds[combo > 1 ? 'combo' : 'match']();
+    PF.sounds[combo > 1 ? 'combo' : 'match'](combo);
     PF.vibrate(false);
     saveProgress();
 
@@ -248,6 +353,15 @@
       slots.forEach(function (s) { if (s) inSlots++; });
       if (remain === 0 && inSlots === 0) winGame();
     }, 320);
+  }
+
+  function collectCat(catId) {
+    if (Progress.collectedCats.indexOf(catId) < 0) {
+      Progress.collectedCats.push(catId);
+      saveProgress();
+      floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.34, text: '🎉 新收藏！', color: theme.accents[3] || '#A78BFA', life: 1.0, max: 1.0, size: 40, bounce: true });
+      PF.sounds.coin();
+    }
   }
 
   function comboColor(c) {
@@ -261,42 +375,126 @@
     stars = 1;
     if (maxCombo >= 2 || secs < 75) stars = 2;
     if (maxCombo >= 3 || secs < 50) stars = 3;
+
+    // 连胜：通关即 +1，奖励金币
+    streak++;
+    Progress.streak = streak;
+    Progress.bestStreak = Math.max(Progress.bestStreak || 0, streak);
+    var streakBonus = streak >= 3 ? Math.min(streak * 5, 40) : 0;
+    coins += streakBonus;
+
     var bonus = 100 + levelNum * 20 + stars * 50;
     score += bonus; coins += 10 + stars * 5;
     Progress.totalStars = (Progress.totalStars || 0) + stars;
+    Progress.streak = streak;
     saveProgress();
     PF.sounds.win();
+    winStreakBonus = streakBonus;
     for (var i = 0; i < 60; i++) {
       confetti.push({
         x: Math.random() * DESIGN.W, y: -20 - Math.random() * 200,
         vx: (Math.random() - 0.5) * 60, vy: 120 + Math.random() * 160,
-        color: ['#FF6B6B', '#4ECDC4', '#FFD93D', '#A78BFA', '#FF8E53'][i % 5],
+        color: theme.accents[i % 5],
         size: 8 + Math.random() * 8, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 8,
         life: 3.5
       });
     }
   }
+  var winStreakBonus = 0;
 
-  function loseGame() { state = STATE.LOSE; PF.sounds.lose(); PF.vibrate(true); }
+  function loseGame(reason) {
+    state = STATE.LOSE;
+    loseReason = reason || 'full';
+    streak = 0;
+    Progress.streak = 0;
+    saveProgress();
+    PF.sounds.lose(); PF.vibrate(true);
+  }
 
-  // ---------- 道具 ----------
+  // ---------- 幽灵搬家 ----------
+  function ghostSwap() {
+    var alive = [];
+    sceneItems.forEach(function (it) { if (it.alive && it.appear <= 0) alive.push(it); });
+    if (alive.length < 2) return;
+    var a = alive[Math.floor(Math.random() * alive.length)];
+    var b = alive[Math.floor(Math.random() * alive.length)];
+    if (a === b) return;
+    var tx = a.x, ty = a.y, tl = a.layer;
+    a.x = b.x; a.y = b.y; a.layer = b.layer;
+    b.x = tx; b.y = ty; b.layer = tl;
+    a.squish = 1; b.squish = 1;
+    floatTexts.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - 60, text: '👻 搬家！', color: '#9AA6D0', life: 0.9, max: 0.9, size: 30 });
+    PF.sounds.ghost();
+  }
+
+  // ---------- 提示 ----------
+  function findHint() {
+    // 优先：槽里已有 2 个同类，场上还有 1 个
+    var slotCnt = {};
+    slots.forEach(function (s) { if (s) slotCnt[s.catId] = (slotCnt[s.catId] || 0) + 1; });
+    for (var i = 0; i < sceneItems.length; i++) {
+      var it = sceneItems[i];
+      if (it.alive && it.appear <= 0 && it.ice === 0 && !isCovered(i) && slotCnt[it.catId] >= 2) {
+        return [it];
+      }
+    }
+    // 次选：场上同品类 3 个都能点到
+    var byCat = {};
+    for (var j = 0; j < sceneItems.length; j++) {
+      var t = sceneItems[j];
+      if (t.alive && t.appear <= 0 && t.ice === 0 && !isCovered(j)) {
+        (byCat[t.catId] = byCat[t.catId] || []).push(t);
+      }
+    }
+    for (var c in byCat) {
+      if (byCat[c].length >= 3) return byCat[c].slice(0, 3);
+    }
+    return null;
+  }
+
+  // ---------- 道具栏 ----------
+  var TOOL = { w: 108, h: 52, gap: 10 };
+  function toolRect(i) {
+    return { x: 24 + i * (TOOL.w + TOOL.gap), y: LAYOUT.goalY + 64, w: TOOL.w, h: TOOL.h };
+  }
+
   function toolBarClick(p) {
-    if (hit(p, 30, LAYOUT.goalY + 64, 120, 52)) {
-      if (tools.left <= 0) { PF.sounds.error(); return; }
+    // 撤回（免费 3 次）
+    var r0 = toolRect(0);
+    if (hit(p, r0.x, r0.y, r0.w, r0.h)) {
+      if (tools.undo <= 0) { PF.sounds.error(); return; }
       var last = -1;
       for (var s = slots.length - 1; s >= 0; s--) if (slots[s]) { last = s; break; }
-      if (last >= 0) { returnSlot(last); tools.left--; }
+      if (last >= 0) { returnSlot(last); tools.undo--; }
       return;
     }
-    if (hit(p, 176, LAYOUT.goalY + 64, 120, 52)) {
+    // 洗牌（广告）
+    var r1 = toolRect(1);
+    if (hit(p, r1.x, r1.y, r1.w, r1.h)) {
       showAd(function () {
         sceneItems.forEach(function (it) {
           if (it.alive) {
             it.x = 70 + Math.random() * (DESIGN.W - 140);
             it.y = LAYOUT.sceneTop + 40 + Math.random() * (LAYOUT.sceneBottom - LAYOUT.sceneTop - 90);
+            it.squish = 0.6;
           }
         });
       });
+      return;
+    }
+    // 提示（广告）
+    var r2 = toolRect(2);
+    if (hit(p, r2.x, r2.y, r2.w, r2.h)) {
+      showAd(function () {
+        var t = findHint();
+        if (t) {
+          t.forEach(function (it) { it.glow = 3.0; });
+          PF.sounds.coin();
+        } else {
+          floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.4, text: '暂无可提示的组合', color: theme.sub, life: 0.9, max: 0.9, size: 28 });
+        }
+      });
+      return;
     }
   }
 
@@ -320,13 +518,37 @@
 
   function resultClick(p) {
     if (state === STATE.WIN) {
-      if (hit(p, DESIGN.W/2 - 200, 850, 400, 92)) { startLevel(levelNum + 1); return; }
+      if (hit(p, DESIGN.W/2 - 200, 850, 400, 92)) {
+        if (mode === 'daily') startDaily(); else startLevel(levelNum + 1);
+        return;
+      }
       if (hit(p, DESIGN.W/2 - 200, 960, 400, 78)) { PF.share('我在《疯狂收纳大师》拿了' + score + '分，来挑战我！'); return; }
     } else {
       if (hit(p, DESIGN.W/2 - 200, 850, 400, 92)) { revive(); return; }
-      if (hit(p, DESIGN.W/2 - 200, 960, 400, 78)) { startLevel(levelNum); return; }
+      if (hit(p, DESIGN.W/2 - 200, 960, 400, 78)) {
+        if (mode === 'daily') startDaily(); else startLevel(levelNum);
+        return;
+      }
     }
-    if (hit(p, DESIGN.W/2 - 200, 1060, 400, 66)) { startLevel(1); }
+    // 底部文字按钮
+    if (mode === 'daily') {
+      if (hit(p, DESIGN.W/2 - 200, 1040, 400, 70)) { startLevel(Progress.maxLevel || 1); }
+    } else {
+      if (hit(p, DESIGN.W/2 - 200, 1060, 400, 66)) { streak = 0; Progress.streak = 0; saveProgress(); startLevel(1); }
+    }
+  }
+
+  // ---------- 菜单 ----------
+  function menuClick(p) {
+    if (menuPage === 0) {
+      if (hit(p, DESIGN.W/2 - 200, 850, 400, 92)) { state = STATE.PLAY; PF.sounds.pick(); return; }
+      if (hit(p, DESIGN.W/2 - 200, 960, 400, 78)) { startDaily(); return; }
+      if (hit(p, DESIGN.W/2 - 210, 1055, 190, 64)) { PF.toggleMuted(); PF.sounds.pick(); return; }
+      if (hit(p, DESIGN.W/2 + 20, 1055, 190, 64)) { menuPage = 1; PF.sounds.pick(); return; }
+      if (hit(p, DESIGN.W/2 - 200, 1150, 400, 60)) { startLevel(levelNum); return; }
+    } else {
+      if (hit(p, 30, 40, 100, 60) || hit(p, DESIGN.W/2 - 200, 1150, 400, 60)) { menuPage = 0; PF.sounds.pick(); return; }
+    }
   }
 
   function hit(p, x, y, w, h) { return p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h; }
@@ -338,7 +560,7 @@
       var sp = 90 + Math.random() * 220;
       particles.push({
         x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
-        life: 0.55 + Math.random() * 0.5, max: 1, color: i % 3 === 0 ? '#FFD93D' : color,
+        life: 0.55 + Math.random() * 0.5, max: 1, color: i % 3 === 0 ? theme.accents[2] : color,
         size: 5 + Math.random() * 8
       });
     }
@@ -348,7 +570,7 @@
   // ---------- 更新 ----------
   function update(dt) {
     time += dt;
-    if (titleT < 3) titleT += dt;
+    if (titleT < 4) titleT += dt;
     if (handT < 8) handT += dt;
     if (shake > 0) shake = Math.max(0, shake - dt * 34);
     if (pulse > 0) pulse = Math.max(0, pulse - dt * 2.6);
@@ -381,20 +603,30 @@
       if (it.appear > 0) { it.appear -= dt; return; }
       if (it.scale < 1) it.scale = Math.min(1, it.scale + dt * 4.5);
       if (it.squish > 0) it.squish = Math.max(0, it.squish - dt * 4);
+      if (it.glow > 0) it.glow = Math.max(0, it.glow - dt);
     });
     boxes.forEach(function (b) {
       if (b.pop > 0) b.pop = Math.max(0, b.pop - dt * 2.6);
       if (b.jelly > 0) b.jelly = Math.max(0, b.jelly - dt * 3.2);
     });
+
+    if (state !== STATE.PLAY) return;
+
+    // 限时变体
+    if (timeLeft > 0) {
+      timeLeft -= dt;
+      var sec = Math.ceil(timeLeft);
+      if (sec <= 10 && sec !== lastTickSec) { lastTickSec = sec; PF.sounds.tick(); }
+      if (timeLeft <= 0) { timeLeft = 0; loseGame('timeout'); return; }
+    }
+    // 幽灵变体
+    if (level && level.variant.id === 'ghost') {
+      ghostT += dt;
+      if (ghostT >= level.ghostEvery) { ghostT = 0; ghostSwap(); }
+    }
   }
 
   // ---------- 渲染 ----------
-  var CANDY = {
-    bg1: '#FFF6E9', bg2: '#FFEFD9',
-    ink: '#3D3A4B', sub: '#8A8598',
-    red: '#FF6B6B', teal: '#4ECDC4', yellow: '#FFD93D', purple: '#A78BFA', orange: '#FF8E53'
-  };
-
   function render() {
     var ctx = PF.ctx;
     PF.beginFrame();
@@ -416,8 +648,10 @@
     }
     if (state === STATE.WIN) { drawFloatTexts(ctx); drawWin(ctx); drawConfetti(ctx); }
     if (state === STATE.LOSE) drawLose(ctx);
+    if (state === STATE.MENU) drawMenu(ctx);
+    if (state === STATE.SIGN) drawSign(ctx);
 
-    if (titleT < 2.6 && state === STATE.PLAY) drawTitle(ctx);
+    if (titleT < 3.6 && (state === STATE.PLAY || state === STATE.MENU)) drawTitle(ctx);
     if (state === STATE.PLAY && handT < 6) drawHand(ctx);
     PF.endFrame();
   }
@@ -435,7 +669,7 @@
 
   function text(ctx, str, x, y, size, color, align, weight) {
     ctx.font = (weight ? weight + ' ' : '') + size + 'px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = color || CANDY.ink;
+    ctx.fillStyle = color || theme.ink;
     ctx.textAlign = align || 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(str, x, y);
@@ -459,41 +693,144 @@
     return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
   }
 
+  // ---------- 背景：主题渐变 + 主题装饰 ----------
   function drawBg(ctx) {
     var g = ctx.createLinearGradient(0, 0, 0, DESIGN.H);
-    g.addColorStop(0, CANDY.bg1);
-    g.addColorStop(1, CANDY.bg2);
+    g.addColorStop(0, theme.bg1);
+    g.addColorStop(1, theme.bg2);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
-    for (var i = 0; i < 7; i++) {
-      var px = (i * 173 + 60) % DESIGN.W;
-      var py = (i * 231 + time * 14 * (0.5 + i * 0.12)) % (DESIGN.H + 120) - 60;
-      ctx.globalAlpha = 0.10 + (i % 3) * 0.04;
-      ctx.fillStyle = [CANDY.red, CANDY.teal, CANDY.yellow, CANDY.purple, CANDY.orange][i % 5];
-      ctx.beginPath();
-      ctx.arc(px, py, 34 + (i % 3) * 22, 0, Math.PI * 2);
-      ctx.fill();
+    drawDecor(ctx);
+  }
+
+  function drawDecor(ctx) {
+    var accents = theme.accents;
+    var type = theme.decor;
+    for (var i = 0; i < 9; i++) {
+      var px = (i * 167 + 55) % DESIGN.W;
+      var drift = (i % 3 - 1) * 20;
+      var py, col = accents[i % accents.length], alpha;
+      ctx.save();
+
+      if (type === 'dots') {
+        py = (i * 231 + time * 14 * (0.5 + i * 0.12)) % (DESIGN.H + 120) - 60;
+        ctx.globalAlpha = 0.10 + (i % 3) * 0.04;
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(px, py, 34 + (i % 3) * 22, 0, Math.PI * 2); ctx.fill();
+      } else if (type === 'leaf') {
+        py = (i * 263 + time * 12 * (0.4 + i * 0.1)) % (DESIGN.H + 120) - 60;
+        ctx.globalAlpha = 0.16;
+        ctx.translate(px + Math.sin(time + i) * 14, py);
+        ctx.rotate(Math.sin(time * 0.8 + i) * 0.5);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 26 + (i % 3) * 9, 12 + (i % 3) * 5, -0.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (type === 'bubble') {
+        py = DESIGN.H + 60 - ((i * 271 + time * 26 * (0.4 + i * 0.14)) % (DESIGN.H + 140));
+        ctx.globalAlpha = 0.18;
+        var rr2 = 18 + (i % 3) * 14;
+        ctx.strokeStyle = col; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(px, py, rr2, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.arc(px - rr2 * 0.3, py - rr2 * 0.3, rr2 * 0.28, 0, Math.PI * 2);
+        ctx.fillStyle = col; ctx.fill();
+      } else if (type === 'star') {
+        ctx.globalAlpha = 0.35 + Math.sin(time * 2 + i * 1.7) * 0.25;
+        var sz2 = 9 + (i % 3) * 7;
+        ctx.fillStyle = col;
+        starPath(ctx, px, (i * 197 + 80) % DESIGN.H, sz2);
+        ctx.fill();
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath(); ctx.arc((i * 341 + 130) % DESIGN.W, (i * 127 + 200) % DESIGN.H, 2, 0, Math.PI * 2); ctx.fill();
+      } else if (type === 'cloud') {
+        py = (i * 211 + 60) % (DESIGN.H + 100) - 50;
+        ctx.globalAlpha = 0.20;
+        ctx.fillStyle = i % 2 ? '#FFFFFF' : col;
+        var cx = px + Math.sin(time * 0.3 + i) * 30 + drift;
+        ctx.beginPath();
+        ctx.arc(cx, py, 26, 0, Math.PI * 2);
+        ctx.arc(cx + 30, py - 8, 20, 0, Math.PI * 2);
+        ctx.arc(cx + 58, py, 24, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (type === 'snow') {
+        py = (i * 251 + time * 22 * (0.4 + i * 0.12)) % (DESIGN.H + 120) - 60;
+        ctx.globalAlpha = 0.30;
+        ctx.translate(px + Math.sin(time + i) * 16, py);
+        ctx.rotate(time * 0.4 + i);
+        ctx.strokeStyle = i % 2 ? '#FFFFFF' : col;
+        ctx.lineWidth = 4;
+        snowPath(ctx, 12 + (i % 3) * 6);
+      }
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
 
+  function starPath(ctx, x, y, r) {
+    ctx.beginPath();
+    for (var k = 0; k < 8; k++) {
+      var ang = k * Math.PI / 4;
+      var rad = (k % 2 === 0) ? r : r * 0.42;
+      var px = x + Math.cos(ang) * rad;
+      var py = y + Math.sin(ang) * rad;
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  function snowPath(ctx, r) {
+    ctx.beginPath();
+    for (var k = 0; k < 6; k++) {
+      var ang = k * Math.PI / 3;
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+      var mx = Math.cos(ang) * r * 0.6, my = Math.sin(ang) * r * 0.6;
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + Math.cos(ang + 0.7) * r * 0.3, my + Math.sin(ang + 0.7) * r * 0.3);
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + Math.cos(ang - 0.7) * r * 0.3, my + Math.sin(ang - 0.7) * r * 0.3);
+    }
+    ctx.stroke();
+  }
+
+  // ---------- 顶栏 ----------
   function drawHeader(ctx) {
     ctx.fillStyle = '#fff';
     rr(ctx, 24, 34, 170, 58, 29); ctx.fill();
-    text(ctx, '第 ' + levelNum + ' 关', 44, 64, 30, CANDY.ink, 'left', 'bold');
-    text(ctx, String(score), DESIGN.W/2, 64, 44, CANDY.ink, 'center', 'bold');
+    text(ctx, mode === 'daily' ? '每日挑战' : '第 ' + levelNum + ' 关', 44, 64, 30, theme.ink, 'left', 'bold');
+    text(ctx, String(score), DESIGN.W/2, 64, 44, theme.ink, 'center', 'bold');
+    if (streak >= 2) {
+      ctx.fillStyle = '#fff';
+      rr(ctx, DESIGN.W/2 - 44, 100, 88, 36, 18); ctx.fill();
+      text(ctx, '🔥' + streak, DESIGN.W/2, 119, 22, '#E53935', 'center', 'bold');
+    }
     ctx.fillStyle = '#fff';
     rr(ctx, DESIGN.W - 208, 34, 130, 58, 29); ctx.fill();
     ctx.font = '26px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('🪙', DESIGN.W - 186, 64);
-    text(ctx, String(coins), DESIGN.W - 100, 64, 28, CANDY.ink, 'center', 'bold');
+    text(ctx, String(coins), DESIGN.W - 100, 64, 28, theme.ink, 'center', 'bold');
+    // 暂停/菜单按钮
     ctx.fillStyle = '#fff';
     rr(ctx, DESIGN.W - 66, 34, 46, 46, 16); ctx.fill();
-    ctx.fillStyle = CANDY.ink;
+    ctx.fillStyle = theme.ink;
     ctx.fillRect(DESIGN.W - 54, 46, 7, 22);
     ctx.fillRect(DESIGN.W - 40, 46, 7, 22);
+
+    // 限时条
+    if (level && level.variant.id === 'timer' && timeLeft > 0) {
+      var bw = DESIGN.W - 48;
+      var frac = Math.max(0, Math.min(1, timeLeft / level.timeLimit));
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      rr(ctx, 24, 104, bw, 26, 13); ctx.fill();
+      var danger = frac < 0.25;
+      ctx.fillStyle = danger ? '#E53935' : (frac < 0.5 ? '#FB8C00' : '#43A047');
+      rr(ctx, 26, 106, Math.max(10, (bw - 4) * frac), 22, 11); ctx.fill();
+      text(ctx, '⏰ ' + Math.ceil(timeLeft) + 's', DESIGN.W / 2, 117, 20, '#fff', 'center', 'bold');
+    }
   }
 
+  // ---------- 场景 ----------
   function drawScene(ctx) {
     ctx.fillStyle = 'rgba(255,255,255,0.55)';
     rr(ctx, 20, LAYOUT.sceneTop, DESIGN.W - 40, LAYOUT.sceneBottom - LAYOUT.sceneTop, 30); ctx.fill();
@@ -511,6 +848,15 @@
       var sq = it.squish;
       ctx.scale(it.scale * (1 + sq * 0.12), it.scale * (1 - sq * 0.12));
 
+      // 提示光圈
+      if (it.glow > 0) {
+        ctx.strokeStyle = theme.accents[2];
+        ctx.lineWidth = 6 + Math.sin(time * 8) * 2;
+        ctx.globalAlpha = 0.85;
+        ctx.beginPath(); ctx.arc(0, 0, it.r + 10, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
       ctx.fillStyle = 'rgba(61,58,75,0.10)';
       ctx.beginPath(); ctx.ellipse(0, it.r * 0.55, it.r * 0.85, it.r * 0.28, 0, 0, Math.PI * 2); ctx.fill();
 
@@ -523,6 +869,30 @@
       ctx.font = (it.r * 1.02) + 'px sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(it.emoji, 0, 2);
+
+      // 冰封覆盖层
+      if (it.ice > 0 && !cov) {
+        ctx.globalAlpha = 0.62;
+        ctx.fillStyle = '#CFE9FF';
+        ctx.beginPath();
+        var ir = it.r + 2;
+        for (var k = 0; k < 6; k++) {
+          var ang = k * Math.PI / 3 + time * 0.3;
+          var vx = Math.cos(ang) * ir, vy = Math.sin(ang) * ir;
+          if (k === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = '#8FCBFF'; ctx.lineWidth = 3;
+        if (it.ice === 1) { // 裂纹
+          ctx.beginPath();
+          ctx.moveTo(-ir * 0.5, -ir * 0.3); ctx.lineTo(0, 0); ctx.lineTo(ir * 0.4, -ir * 0.4);
+          ctx.moveTo(0, 0); ctx.lineTo(-ir * 0.2, ir * 0.5);
+          ctx.stroke();
+        }
+        ctx.font = (it.r * 0.6) + 'px sans-serif';
+        ctx.fillText('❄️', 0, -it.r * 0.02);
+      }
       ctx.globalAlpha = 1;
       ctx.restore();
     }
@@ -534,14 +904,22 @@
       rr(ctx, 24, LAYOUT.goalY, DESIGN.W - 48, 52, 26); ctx.fill();
       ctx.font = '26px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('🎯', 56, LAYOUT.goalY + 26);
-      text(ctx, '本关目标：' + goal.text, 92, LAYOUT.goalY + 26, 24, CANDY.ink);
+      text(ctx, '本关目标：' + goal.text, 92, LAYOUT.goalY + 26, 24, theme.ink);
     }
-    jellyBtn(ctx, 30, LAYOUT.goalY + 64, 120, 52, CANDY.teal, '↩ 撤回');
-    text(ctx, String(tools.left), 158, LAYOUT.goalY + 64, 20, CANDY.ink, 'left', 'bold');
-    jellyBtn(ctx, 176, LAYOUT.goalY + 64, 120, 52, CANDY.purple, '🔀 洗牌');
-    ctx.font = '20px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('📺', 310, LAYOUT.goalY + 90);
-    text(ctx, '点物品→入槽→同类3个收纳', DESIGN.W - 30, LAYOUT.goalY + 92, 16, CANDY.sub, 'right');
+    // 道具：撤回 / 洗牌 / 提示
+    var labels = ['↩ 撤回', '🔀 洗牌', '💡 提示'];
+    var colors = [theme.accents[1], theme.accents[3], theme.accents[2]];
+    for (var i = 0; i < 3; i++) {
+      var r = toolRect(i);
+      jellyBtn(ctx, r.x, r.y, r.w, r.h, colors[i], labels[i]);
+      if (i === 0) {
+        text(ctx, String(tools.undo), r.x + r.w - 14, r.y + r.h - 14, 20, '#fff', 'center', 'bold');
+      } else {
+        ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('📺', r.x + r.w - 13, r.y + r.h - 12);
+      }
+    }
+    text(ctx, mode === 'daily' ? '点物品→入槽→同类3个收纳' : '点物品→入槽→同类3个收纳', DESIGN.W - 30, LAYOUT.goalY + 96, 16, theme.sub, 'right');
   }
 
   function drawBoxes(ctx) {
@@ -557,10 +935,10 @@
       ctx.lineWidth = 5;
       ctx.strokeStyle = cat.color;
       rr(ctx, x, y, w, h, 20); ctx.stroke();
-      var tcol = b.done ? '#fff' : CANDY.ink;
+      var tcol = b.done ? '#fff' : theme.ink;
       text(ctx, cat.emoji, x + w/2, y + 28, 30, '#000', 'center');
       text(ctx, cat.name, x + w/2, y + 64, 19, tcol, 'center', 'bold');
-      text(ctx, b.done ? '✓' : b.count + '/6', x + w - 26, y + 22, 17, b.done ? '#fff' : CANDY.sub, 'center', 'bold');
+      text(ctx, b.done ? '✓' : b.count + '/6', x + w - 26, y + 22, 17, b.done ? '#fff' : theme.sub, 'center', 'bold');
       ctx.restore();
     }
   }
@@ -653,20 +1031,41 @@
 
   function drawTitle(ctx) {
     var t = titleT;
-    var alpha = t < 1.8 ? 1 : Math.max(0, 1 - (t - 1.8) / 0.8);
+    var alpha = t < 2.6 ? 1 : Math.max(0, 1 - (t - 2.6) / 1.0);
     var sc = t < 0.35 ? 0.4 + (t / 0.35) * 0.85 : 1 + Math.sin(t * 3) * 0.02;
     ctx.globalAlpha = alpha;
     ctx.save();
     ctx.translate(DESIGN.W/2, 300);
     ctx.scale(sc, sc);
+    // 章节名
+    var chapterLabel = mode === 'daily'
+      ? '每日挑战 · ' + theme.name
+      : '第 ' + (level.chapter + 1) + ' 章 · ' + theme.name + ' · ' + level.variant.name;
+    text(ctx, chapterLabel, 0, -92, 30, theme.sub, 'center', 'bold');
     ctx.font = 'bold 64px sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineWidth = 12; ctx.strokeStyle = '#fff';
     ctx.strokeText('疯狂收纳大师', 0, 0);
-    ctx.fillStyle = CANDY.red;
+    ctx.fillStyle = theme.accents[0];
     ctx.fillText('疯狂收纳大师', 0, 0);
+    // 变体说明胶囊
+    var tag = mode === 'daily' ? '全网同一天 同一布局' : variantTag(level.variant.id);
+    if (tag) {
+      var tw = ctx.measureText(tag).width;
+      ctx.fillStyle = theme.accents[2];
+      rr(ctx, -tw / 2 - 26, 48, tw + 52, 52, 26); ctx.fill();
+      text(ctx, tag, 0, 75, 24, theme.ink, 'center', 'bold');
+    }
     ctx.restore();
     ctx.globalAlpha = 1;
+  }
+
+  function variantTag(id) {
+    if (id === 'ice') return '❄️ 冰封物品要点两下';
+    if (id === 'timer') return '⏰ 限时 ' + (level.timeLimit || 0) + ' 秒';
+    if (id === 'ghost') return '👻 物品会偷偷搬家';
+    if (id === 'mega') return '🔥 疯狂仓库 · 双倍得分';
+    return '';
   }
 
   function drawHand(ctx) {
@@ -674,7 +1073,7 @@
     var bob = Math.sin(t / 1.2 * Math.PI * 2) * 14;
     var target = null;
     for (var i = sceneItems.length - 1; i >= 0; i--) {
-      if (sceneItems[i].alive && !isCovered(i)) { target = sceneItems[i]; break; }
+      if (sceneItems[i].alive && !isCovered(i) && sceneItems[i].ice === 0) { target = sceneItems[i]; break; }
     }
     if (!target) return;
     ctx.globalAlpha = 0.9;
@@ -702,49 +1101,121 @@
     ctx.fillStyle = 'rgba(61,58,75,0.45)';
     ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
     panel(ctx, 330, 830);
-    text(ctx, '过关啦！', DESIGN.W/2, 410, 56, CANDY.orange, 'center', 'bold');
-    text(ctx, '第 ' + levelNum + ' 关 · ' + score + ' 分', DESIGN.W/2, 480, 30, CANDY.sub, 'center');
-    for (var i = 0; i < 3; i++) {
-      var dt2 = time - winTime - (0.25 + i * 0.35);
-      var sc = dt2 < 0 ? 0 : (dt2 < 0.25 ? Math.sin((dt2 / 0.25) * Math.PI) * 1.2 : 1);
-      if (i < stars) {
-        ctx.save();
-        ctx.translate(DESIGN.W/2 + (i - 1) * 100, 560);
-        ctx.scale(Math.max(sc, 0.01), Math.max(sc, 0.01));
-        ctx.font = '64px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('⭐', 0, 0);
-        ctx.restore();
-      } else {
-        ctx.globalAlpha = 0.25;
-        ctx.font = '64px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('⭐', DESIGN.W/2 + (i - 1) * 100, 560);
-        ctx.globalAlpha = 1;
+    text(ctx, mode === 'daily' ? '每日挑战完成！' : '过关啦！', DESIGN.W/2, 410, 56, theme.accents[4] || '#FF8E53', 'center', 'bold');
+    text(ctx, (mode === 'daily' ? '今日挑战 · ' : '第 ' + levelNum + ' 关 · ') + score + ' 分', DESIGN.W/2, 480, 30, theme.sub, 'center');
+    if (mode !== 'daily') {
+      for (var i = 0; i < 3; i++) {
+        var dt2 = time - winTime - (0.25 + i * 0.35);
+        var sc = dt2 < 0 ? 0 : (dt2 < 0.25 ? Math.sin((dt2 / 0.25) * Math.PI) * 1.2 : 1);
+        if (i < stars) {
+          ctx.save();
+          ctx.translate(DESIGN.W/2 + (i - 1) * 100, 560);
+          ctx.scale(Math.max(sc, 0.01), Math.max(sc, 0.01));
+          ctx.font = '64px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText('⭐', 0, 0);
+          ctx.restore();
+        } else {
+          ctx.globalAlpha = 0.25;
+          ctx.font = '64px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText('⭐', DESIGN.W/2 + (i - 1) * 100, 560);
+          ctx.globalAlpha = 1;
+        }
       }
     }
-    text(ctx, '最高连击 ' + maxCombo + ' · 🪙 ' + coins, DESIGN.W/2, 640, 26, CANDY.sub, 'center');
-    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, CANDY.red, '下一关 →');
-    jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, CANDY.teal, '📤 分享战绩');
-    text(ctx, '重新开始', DESIGN.W/2, 1093, 26, CANDY.sub, 'center');
+    text(ctx, '最高连击 ' + maxCombo + ' · 🪙 ' + coins, DESIGN.W/2, 640, 26, theme.sub, 'center');
+    if (streak >= 2) text(ctx, '🔥 连胜 ' + streak + ' 天梯再上一层！', DESIGN.W/2, 690, 26, '#E53935', 'center', 'bold');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[0], mode === 'daily' ? '再来一次 →' : '下一关 →');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, theme.accents[1], '📤 分享战绩');
+    text(ctx, mode === 'daily' ? '返回关卡模式' : '重新开始', DESIGN.W/2, 1093, 26, theme.sub, 'center');
   }
 
   function drawLose(ctx) {
     ctx.fillStyle = 'rgba(61,58,75,0.45)';
     ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
     panel(ctx, 380, 730);
-    text(ctx, '格子满啦！', DESIGN.W/2, 470, 54, CANDY.red, 'center', 'bold');
-    text(ctx, '看广告清空 3 格，马上翻盘', DESIGN.W/2, 540, 28, CANDY.sub, 'center');
-    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, CANDY.orange, '📺 免费复活');
-    jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, CANDY.teal, '重新挑战');
-    text(ctx, '回到第 1 关', DESIGN.W/2, 1093, 26, CANDY.sub, 'center');
+    text(ctx, loseReason === 'timeout' ? '时间到！' : '格子满啦！', DESIGN.W/2, 470, 54, theme.accents[0], 'center', 'bold');
+    text(ctx, loseReason === 'timeout' ? '差一点点，看广告续命 20 秒' : '看广告清空 3 格，马上翻盘', DESIGN.W/2, 540, 28, theme.sub, 'center');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[4] || '#FF8E53', '📺 免费复活');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, theme.accents[1], mode === 'daily' ? '重新挑战' : '重新挑战');
+    text(ctx, mode === 'daily' ? '返回关卡模式' : '回到第 1 关', DESIGN.W/2, 1093, 26, theme.sub, 'center');
   }
 
+  // ---------- 菜单 ----------
+  function drawMenu(ctx) {
+    ctx.fillStyle = 'rgba(30,28,40,0.55)';
+    ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
+    if (menuPage === 0) {
+      panel(ctx, 330, 900);
+      text(ctx, '休息一下', DESIGN.W/2, 410, 50, theme.ink, 'center', 'bold');
+      text(ctx, '第 ' + (level.chapter + 1) + ' 章 · ' + theme.name, DESIGN.W/2, 470, 26, theme.sub, 'center');
+      jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[0], '▶ 继续游戏');
+      jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, theme.accents[2], '📅 每日挑战', theme.ink);
+      jellyBtn(ctx, DESIGN.W/2 - 210, 1055, 190, 64, theme.accents[1], '🎵 音效：' + (PF.muted ? '关' : '开'));
+      jellyBtn(ctx, DESIGN.W/2 + 20, 1055, 190, 64, theme.accents[3], '🏆 图鉴成就');
+      text(ctx, '重新开始本关', DESIGN.W/2, 1160, 26, theme.sub, 'center');
+    } else {
+      panel(ctx, 330, 900);
+      text(ctx, '🏆 图鉴与成就', DESIGN.W/2, 400, 44, theme.ink, 'center', 'bold');
+      var rows = [
+        ['最高关卡', (Progress.maxLevel || 1) + ' 关'],
+        ['最高分数', String(Progress.bestScore || 0)],
+        ['累计星数', String(Progress.totalStars || 0)],
+        ['当前连胜', (Progress.streak || 0) + ' 连胜'],
+        ['最高连胜', (Progress.bestStreak || 0) + ' 连胜'],
+        ['累计签到', (Progress.totalSignDays || 0) + ' 天']
+      ];
+      rows.forEach(function (r, i) {
+        var col = i % 2, row = Math.floor(i / 2);
+        var x = 105 + col * 270, y = 470 + row * 64;
+        text(ctx, r[0], x, y, 24, theme.sub, 'left');
+        text(ctx, r[1], x + 130, y, 26, theme.ink, 'right', 'bold');
+      });
+      text(ctx, '收纳图鉴 ' + (Progress.collectedCats || []).length + '/' + CFG.CATEGORIES.length, DESIGN.W/2, 700, 28, theme.ink, 'center', 'bold');
+      // 品类格子 4x2
+      for (var i = 0; i < CFG.CATEGORIES.length; i++) {
+        var cat = CFG.CATEGORIES[i];
+        var got = (Progress.collectedCats || []).indexOf(cat.id) >= 0;
+        var gx = 95 + (i % 4) * 145, gy = 750 + Math.floor(i / 4) * 130;
+        ctx.fillStyle = got ? cat.light : '#F0F0F4';
+        ctx.beginPath(); ctx.arc(gx, gy, 46, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = got ? 1 : 0.35;
+        ctx.font = '36px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(got ? cat.emoji : '❓', gx, gy);
+        ctx.globalAlpha = 1;
+        text(ctx, got ? cat.name : '???', gx, gy + 62, 20, got ? theme.ink : '#B9B9C4', 'center', 'bold');
+      }
+      text(ctx, '返回', DESIGN.W/2, 1160, 26, theme.sub, 'center');
+    }
+  }
+
+  // ---------- 签到 ----------
+  function drawSign(ctx) {
+    ctx.fillStyle = 'rgba(30,28,40,0.55)';
+    ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
+    panel(ctx, 380, 700);
+    text(ctx, '📅 每日签到', DESIGN.W/2, 460, 48, theme.ink, 'center', 'bold');
+    ctx.font = '110px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🎁', DESIGN.W/2, 590);
+    text(ctx, '连续签到 ' + pendingSign.day + ' 天', DESIGN.W/2, 690, 30, theme.sub, 'center');
+    text(ctx, '今日奖励：+' + pendingSign.reward + ' 金币 🪙', DESIGN.W/2, 750, 34, theme.accents[0], 'center', 'bold');
+    text(ctx, '连签 7 天额外 +60 金币！', DESIGN.W/2, 800, 22, theme.sub, 'center');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[0], '领取奖励');
+  }
+
+  // ---------- 启动 ----------
   function start() {
     loadProgress();
     PF.init();
+    PF.loadMuted();
     PF.onTouch(handleInput);
-    startLevel(Progress.maxLevel || 1);
+    checkSignin();
     PF.loop(function (dt) { update(dt); render(); });
   }
 
-  global.Game = { start: start, STATE: STATE, get state() { return state; } };
+  global.Game = {
+    start: start,
+    STATE: STATE,
+    jump: function (n) { startLevel(n); }, // 调试/测试用
+    get state() { return state; }
+  };
 })(typeof wx !== 'undefined' ? globalThis : window);

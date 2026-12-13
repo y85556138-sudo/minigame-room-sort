@@ -112,37 +112,59 @@
     }
   }
 
-  // 音效（WebAudio 程序化生成，无需素材）
+  // 音效（WebAudio 程序化合成，无需素材；支持静音开关）
   var audioCtx = null;
-  function beep(freq, dur, type, vol) {
+  var muted = false;
+
+  function ensureAudio() {
+    if (audioCtx) return true;
+    var AC = global.AudioContext || global.webkitAudioContext;
+    if (!AC) return false;
+    try { audioCtx = new AC(); } catch (e) { return false; }
+    return true;
+  }
+
+  function tone(freq, dur, type, vol, delay, endFreq) {
+    if (muted || IS_WX) return; // 微信端暂无音频文件，静默（见 README）
+    if (!ensureAudio()) return;
     try {
-      if (IS_WX) {
-        // 微信环境用 InnerAudioContext 较繁琐，简化：静默（可后续接音频文件）
-        return;
-      }
-      if (!audioCtx) {
-        var AC = global.AudioContext || global.webkitAudioContext;
-        if (!AC) return;
-        audioCtx = new AC();
-      }
+      var t0 = audioCtx.currentTime + (delay || 0);
       var osc = audioCtx.createOscillator();
       var gain = audioCtx.createGain();
       osc.type = type || 'sine';
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(vol || 0.08, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + (dur || 0.1));
+      osc.frequency.setValueAtTime(freq, t0);
+      if (endFreq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t0 + dur);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(vol || 0.08, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
       osc.connect(gain); gain.connect(audioCtx.destination);
-      osc.start(); osc.stop(audioCtx.currentTime + (dur || 0.1));
+      osc.start(t0); osc.stop(t0 + dur + 0.02);
     } catch (e) {}
   }
 
+  function loadMuted() {
+    muted = getStorage('room_sort_muted', false) === true;
+  }
+  function toggleMuted() {
+    muted = !muted;
+    setStorage('room_sort_muted', muted);
+    return muted;
+  }
+
   var SOUNDS = {
-    pick:   function () { beep(520, 0.08, 'sine', 0.06); },
-    match:  function () { beep(660, 0.12, 'triangle', 0.09); setTimeout(function(){ beep(880, 0.14, 'triangle', 0.08); }, 70); },
-    combo:  function () { beep(784, 0.1, 'square', 0.05); setTimeout(function(){ beep(1047, 0.12, 'square', 0.05); }, 60); setTimeout(function(){ beep(1319, 0.16, 'square', 0.05); }, 120); },
-    error:  function () { beep(180, 0.2, 'sawtooth', 0.07); },
-    win:    function () { [523,659,784,1047].forEach(function(f,i){ setTimeout(function(){ beep(f,0.18,'triangle',0.08); }, i*100); }); },
-    lose:   function () { [400,330,262].forEach(function(f,i){ setTimeout(function(){ beep(f,0.22,'sine',0.08); }, i*130); }); }
+    pick:  function () { tone(620, 0.07, 'sine', 0.07, 0, 880); },
+    match: function () { [523, 659, 784].forEach(function (f, i) { tone(f, 0.16, 'triangle', 0.07, i * 0.05); }); },
+    combo: function (n) {
+      var base = 440 * Math.pow(1.06, Math.min(n || 1, 10));
+      [1, 1.25, 1.5].forEach(function (m, i) { tone(base * m, 0.14, 'square', 0.05, i * 0.06); });
+    },
+    error: function () { tone(200, 0.22, 'sawtooth', 0.07, 0, 90); },
+    win:   function () { [523, 659, 784, 1047, 784, 1319].forEach(function (f, i) { tone(f, 0.2, 'triangle', 0.08, i * 0.11); }); },
+    lose:  function () { [392, 330, 262, 196].forEach(function (f, i) { tone(f, 0.25, 'sine', 0.08, i * 0.14); }); },
+    ice:   function () { tone(1400, 0.06, 'square', 0.05); tone(900, 0.09, 'square', 0.04, 0.05, 300); },
+    tick:  function () { tone(1200, 0.05, 'square', 0.05); },
+    ghost: function () { tone(400, 0.3, 'sine', 0.06, 0, 180); tone(500, 0.25, 'sine', 0.05, 0.12, 220); },
+    coin:  function () { tone(1319, 0.09, 'triangle', 0.07); tone(1568, 0.14, 'triangle', 0.06, 0.08); }
   };
 
   // 帧循环
@@ -189,12 +211,15 @@
     setStorage: setStorage,
     vibrate: vibrate,
     sounds: SOUNDS,
+    loadMuted: loadMuted,
+    toggleMuted: toggleMuted,
     loop: loop,
     share: share,
     get canvas() { return canvas; },
     get ctx() { return ctx; },
     get scale() { return scale; },
     get offsetX() { return offsetX; },
-    get offsetY() { return offsetY; }
+    get offsetY() { return offsetY; },
+    get muted() { return muted; }
   };
 })(typeof wx !== 'undefined' ? globalThis : window);

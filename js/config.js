@@ -1,5 +1,5 @@
 /**
- * config.js — 品类、食材、关卡生成、常量
+ * config.js — 品类、食材、关卡生成、主题、玩法变体
  * 纯数据 + 纯函数，无 wx 依赖
  */
 (function (global) {
@@ -32,13 +32,65 @@
     fruit2: [['🍰','蛋糕'],['🎂','生日蛋糕'],['🧁','奶油'],['🍮','布丁'],['🍯','蜂蜜'],['🍫','巧克力'],['🍦','冰淇淋'],['🍡','团子'],['🥧','派'],['🍥','鱼糕']]
   };
 
+  // ---------- 主题系统：每 10 关换一种美术风格，避免视觉疲劳 ----------
+  // decor: 背景漂浮装饰类型
+  var THEMES = [
+    {
+      id: 'candy',  name: '糖果厨房', decor: 'dots',
+      bg1: '#FFF6E9', bg2: '#FFEFD9', ink: '#3D3A4B', sub: '#8A8598',
+      accents: ['#FF6B6B', '#4ECDC4', '#FFD93D', '#A78BFA', '#FF8E53']
+    },
+    {
+      id: 'forest', name: '森林集市', decor: 'leaf',
+      bg1: '#EFF7E4', bg2: '#DCF0D2', ink: '#2E3B2F', sub: '#7A8B76',
+      accents: ['#43A047', '#F9A825', '#EF6C00', '#26A69A', '#7CB342']
+    },
+    {
+      id: 'ocean',  name: '海底秘境', decor: 'bubble',
+      bg1: '#E3F4FD', bg2: '#CFEBFA', ink: '#163A52', sub: '#6E93A8',
+      accents: ['#0288D1', '#00BCD4', '#5C6BC0', '#26C6DA', '#FF7043']
+    },
+    {
+      id: 'space',  name: '星际驿站', decor: 'star',
+      bg1: '#1C2340', bg2: '#2A3358', ink: '#F0F2FF', sub: '#9AA6D0',
+      accents: ['#7C4DFF', '#FF4081', '#FFD740', '#18FFFF', '#69F0AE']
+    },
+    {
+      id: 'sunset', name: '落日小镇', decor: 'cloud',
+      bg1: '#FFF3E0', bg2: '#FFE0D1', ink: '#4A2C2A', sub: '#A5756C',
+      accents: ['#FF7043', '#FFB300', '#EC407A', '#8D6E63', '#66BB6A']
+    },
+    {
+      id: 'snow',   name: '雪夜暖灯', decor: 'snow',
+      bg1: '#EAF3FA', bg2: '#D9E9F4', ink: '#2B3E50', sub: '#7C93A8',
+      accents: ['#4FC3F7', '#EF5350', '#FFCA28', '#81D4FA', '#A5D6A7']
+    }
+  ];
+
+  // ---------- 玩法变体：每章（10关）一种变化 ----------
+  var VARIANTS = [
+    { id: 'classic', name: '经典收纳' },
+    { id: 'ice',     name: '冰冻挑战' },   // 部分物品被冰封，点两下解冻
+    { id: 'timer',   name: '限时风暴' },   // 倒计时，超时失败
+    { id: 'ghost',   name: '幽灵搬家' },   // 场上物品周期性换位
+    { id: 'mega',    name: '疯狂仓库', scoreMul: 2 }  // 更多品类+更挤+双倍分
+  ];
+
+  function chapterOf(level) { return Math.floor((level - 1) / 10); }
+  function themeOf(level)   { return THEMES[chapterOf(level) % THEMES.length]; }
+  function variantOf(level) { return VARIANTS[chapterOf(level) % VARIANTS.length]; }
+
   // 关卡配置：根据关卡号生成难度
   function makeLevel(level) {
-    // 品类数量 2→4，每 6 关 +1，最多 6
+    var chapter = chapterOf(level);
+    var theme = THEMES[chapter % THEMES.length];
+    var variant = VARIANTS[chapter % VARIANTS.length];
+
+    // 品类数量 2→4，每 5 关 +1，最多 6
     var catCount = Math.min(2 + Math.floor((level - 1) / 5), 6);
     if (catCount > CATEGORIES.length) catCount = CATEGORIES.length;
 
-    // 每品类组数：早期 1 组，逐渐 2 组
+    // 每品类组数：早期 2 组起，逐渐 3、4 组
     var groupsPerCat = 2 + Math.floor((level - 1) / 6);
     if (groupsPerCat > 4) groupsPerCat = 4;
 
@@ -47,6 +99,11 @@
 
     // 遮挡强度（物品重叠程度）0→1
     var overlap = Math.min(0.3 + (level - 1) * 0.035, 0.75);
+
+    if (variant.id === 'mega') {
+      catCount = Math.min(catCount + 1, CATEGORIES.length);
+      overlap = Math.min(overlap + 0.12, 0.85);
+    }
 
     // 生成物品列表：每品类 3 * groupsPerCat 个
     var items = [];
@@ -68,11 +125,13 @@
       }
     }
 
-    // 洗牌
     shuffle(items);
 
-    return {
+    var lv = {
       level: level,
+      chapter: chapter,
+      theme: theme,
+      variant: variant,
       catCount: catCount,
       groupsPerCat: groupsPerCat,
       slots: slots,
@@ -80,6 +139,13 @@
       items: items,
       totalItems: items.length
     };
+
+    // 变体专属参数
+    if (variant.id === 'ice')   lv.iceCount  = Math.min(2 + Math.floor(chapter / 5), 4);   // 冰封物品数
+    if (variant.id === 'timer') lv.timeLimit = Math.round(30 + lv.totalItems * 2.2);       // 秒
+    if (variant.id === 'ghost') lv.ghostEvery = Math.max(5, 8 - Math.floor(chapter / 5));  // 换位间隔秒
+
+    return lv;
   }
 
   // 每日挑战：用日期做种子
@@ -87,7 +153,8 @@
     var seed = hashStr(dateStr);
     var rng = mulberry32(seed);
     var level = makeLevel(6 + (seed % 5));
-    // 用固定 rng 重排物品
+    level.variant = VARIANTS[0]; // 每日挑战固定经典规则，公平
+    level.theme = THEMES[seed % THEMES.length];
     for (var i = level.items.length - 1; i > 0; i--) {
       var j = Math.floor(rng() * (i + 1));
       var t = level.items[i]; level.items[i] = level.items[j]; level.items[j] = t;
@@ -127,6 +194,11 @@
     DESIGN: DESIGN,
     CATEGORIES: CATEGORIES,
     ITEMS: ITEMS,
+    THEMES: THEMES,
+    VARIANTS: VARIANTS,
+    chapterOf: chapterOf,
+    themeOf: themeOf,
+    variantOf: variantOf,
     makeLevel: makeLevel,
     makeDailyLevel: makeDailyLevel,
     shuffle: shuffle,
