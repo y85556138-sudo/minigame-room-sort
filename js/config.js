@@ -39,14 +39,14 @@
     if (catCount > CATEGORIES.length) catCount = CATEGORIES.length;
 
     // 每品类组数：早期 1 组，逐渐 2 组
-    var groupsPerCat = 1 + Math.floor((level - 1) / 8);
-    if (groupsPerCat > 2) groupsPerCat = 2;
+    var groupsPerCat = 2 + Math.floor((level - 1) / 6);
+    if (groupsPerCat > 4) groupsPerCat = 4;
 
     // 暂存槽容量
     var slots = 7;
 
     // 遮挡强度（物品重叠程度）0→1
-    var overlap = Math.min(0.15 + (level - 1) * 0.03, 0.72);
+    var overlap = Math.min(0.3 + (level - 1) * 0.035, 0.75);
 
     // 生成物品列表：每品类 3 * groupsPerCat 个
     var items = [];
