@@ -228,6 +228,7 @@
     } else {
       var last2 = performance.now();
       function step2(t) {
+        if (global.__frozen) return; // 调试定格：彻底停止 rAF 链，页面空闲（可截图）
         var dt = Math.min((t - last2) / 1000, 0.05);
         last2 = t;
         fn(dt);
