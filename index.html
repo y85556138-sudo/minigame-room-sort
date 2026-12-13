@@ -11,9 +11,9 @@
 </head>
 <body>
 <canvas id="gameCanvas"></canvas>
-<script src="js/config.js?v=12"></script>
-<script src="js/platform.js?v=12"></script>
-<script src="js/game.js?v=12"></script>
+<script src="js/config.js?v=14"></script>
+<script src="js/platform.js?v=14"></script>
+<script src="js/game.js?v=14"></script>
 <script>
   // 浏览器预览环境不需要 wx，platform.js 自动走 DOM 分支
   window.onerror = function (msg, src, line) { document.title = 'ERR: ' + msg + ' @' + (src||'').split('/').pop() + ':' + line; };
@@ -22,6 +22,7 @@
   var dbgLevel = location.search.match(/level=(\d+)/);
   if (dbgLevel) Game.jump(parseInt(dbgLevel[1], 10));
   if (location.search.indexOf('autowin=1') >= 0) setTimeout(function () { Game.forceWin(); }, 2500);
+  if (location.search.indexOf('stuck=1') >= 0) setTimeout(function () { Game.forceStuck(); }, 2500);
 </script>
 </body>
 </html>
