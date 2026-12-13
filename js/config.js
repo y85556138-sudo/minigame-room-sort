@@ -64,6 +64,36 @@
       id: 'snow',   name: '雪夜暖灯', decor: 'snow',
       bg1: '#EAF3FA', bg2: '#D9E9F4', ink: '#2B3E50', sub: '#7C93A8',
       accents: ['#4FC3F7', '#EF5350', '#FFCA28', '#81D4FA', '#A5D6A7']
+    },
+    {
+      id: 'sakura', name: '樱花庭院', decor: 'leaf',
+      bg1: '#FDF0F4', bg2: '#F9DEE9', ink: '#4A2C3A', sub: '#A87E92',
+      accents: ['#EC5F8F', '#F8BBD0', '#BA68C8', '#FFB74D', '#4DB6AC']
+    },
+    {
+      id: 'desert', name: '沙漠绿洲', decor: 'bubble',
+      bg1: '#FDF3DC', bg2: '#F3E2B8', ink: '#4A3A22', sub: '#A08F62',
+      accents: ['#E67E22', '#D4A017', '#16A085', '#C0392B', '#8E7CC3']
+    },
+    {
+      id: 'neon',   name: '霓虹都市', decor: 'star',
+      bg1: '#12101F', bg2: '#1E1836', ink: '#F2F0FF', sub: '#8F8AB8',
+      accents: ['#F72585', '#4CC9F0', '#B5E48C', '#FFD60A', '#9D4EDD']
+    },
+    {
+      id: 'sky',    name: '云端天空', decor: 'cloud',
+      bg1: '#E8F4FF', bg2: '#D2E9FF', ink: '#274156', sub: '#7C99AD',
+      accents: ['#2196F3', '#FFC107', '#26C6DA', '#EF5350', '#AB47BC']
+    },
+    {
+      id: 'volcano', name: '熔岩火山', decor: 'bubble',
+      bg1: '#2B1512', bg2: '#451D15', ink: '#FFE9DC', sub: '#B98C7A',
+      accents: ['#FF5722', '#FFB300', '#E64A19', '#FFAB91', '#FF7043']
+    },
+    {
+      id: 'twilight', name: '暮光城堡', decor: 'star',
+      bg1: '#2A2140', bg2: '#3B2D5C', ink: '#F3EFFF', sub: '#A79BC8',
+      accents: ['#B388FF', '#FF80AB', '#82B1FF', '#FFD180', '#A7FFEB']
     }
   ];
 
@@ -73,7 +103,11 @@
     { id: 'ice',     name: '冰冻挑战' },   // 部分物品被冰封，点两下解冻
     { id: 'timer',   name: '限时风暴' },   // 倒计时，超时失败
     { id: 'ghost',   name: '幽灵搬家' },   // 场上物品周期性换位
-    { id: 'mega',    name: '疯狂仓库', scoreMul: 2 }  // 更多品类+更挤+双倍分
+    { id: 'flip',    name: '翻牌谜题' },   // 部分物品背面朝上，点一下翻开
+    { id: 'lock',    name: '解锁寻宝' },   // 部分物品上锁，点一下开锁
+    { id: 'mega',    name: '疯狂仓库', scoreMul: 2 },  // 更多品类+更挤+双倍分
+    { id: 'swap',    name: '洗牌风暴' },   // 全场周期性大洗牌
+    { id: 'frenzy',  name: '连击狂热', scoreMul: 2, comboBoost: true }  // 连击得分翻倍
   ];
 
   function chapterOf(level) { return Math.floor((level - 1) / 10); }
@@ -85,6 +119,8 @@
     var chapter = chapterOf(level);
     var theme = THEMES[chapter % THEMES.length];
     var variant = VARIANTS[chapter % VARIANTS.length];
+    // 章末 BOSS 关（第 10/20/30... 关）：额外一组 + 金币三倍
+    var isBoss = (level % 10 === 0);
 
     // 品类数量 2→4，每 5 关 +1，最多 6
     var catCount = Math.min(2 + Math.floor((level - 1) / 5), 6);
@@ -93,6 +129,7 @@
     // 每品类组数：早期 2 组起，逐渐 3、4 组
     var groupsPerCat = 2 + Math.floor((level - 1) / 6);
     if (groupsPerCat > 4) groupsPerCat = 4;
+    if (isBoss && groupsPerCat < 5) groupsPerCat += 1;
 
     // 暂存槽容量
     var slots = 7;
@@ -132,6 +169,7 @@
       chapter: chapter,
       theme: theme,
       variant: variant,
+      isBoss: isBoss,
       catCount: catCount,
       groupsPerCat: groupsPerCat,
       slots: slots,
@@ -141,11 +179,37 @@
     };
 
     // 变体专属参数
-    if (variant.id === 'ice')   lv.iceCount  = Math.min(2 + Math.floor(chapter / 5), 4);   // 冰封物品数
-    if (variant.id === 'timer') lv.timeLimit = Math.round(30 + lv.totalItems * 2.2);       // 秒
+    if (variant.id === 'ice')   lv.iceCount  = Math.min(2 + Math.floor(chapter / 5), 5);   // 冰封物品数
+    if (variant.id === 'timer') lv.timeLimit = Math.round(30 + lv.totalItems * 2.2) + (isBoss ? 15 : 0); // 秒
     if (variant.id === 'ghost') lv.ghostEvery = Math.max(5, 8 - Math.floor(chapter / 5));  // 换位间隔秒
+    if (variant.id === 'flip')  lv.flipCount = Math.min(3 + Math.floor(chapter / 9), 6);   // 背面物品数
+    if (variant.id === 'lock')  lv.lockCount = Math.min(3 + Math.floor(chapter / 9), 6);   // 上锁物品数
+    if (variant.id === 'swap')  lv.swapEvery = Math.max(6, 9 - Math.floor(chapter / 9));   // 大洗牌间隔秒
 
+    validateLevel(lv);
     return lv;
+  }
+
+  // ---------- 死关校验：保证关卡一定可解 ----------
+  // 1) 每个品类数量必须是 3 的倍数（否则永远凑不成一组）
+  // 2) 暂存槽容量 >= 7（保证最坏持有 2+2+2 时仍有回旋空间）
+  function validateLevel(lv) {
+    var cnt = {};
+    for (var i = 0; i < lv.items.length; i++) {
+      cnt[lv.items[i].catId] = (cnt[lv.items[i].catId] || 0) + 1;
+    }
+    for (var c in cnt) {
+      if (cnt[c] % 3 !== 0) {
+        // 剔除余数个该品类物品（不影响其他品类的 3 倍数）
+        var toRemove = cnt[c] % 3;
+        for (var j = lv.items.length - 1; j >= 0 && toRemove > 0; j--) {
+          if (lv.items[j].catId === c) { lv.items.splice(j, 1); toRemove--; }
+        }
+        if (typeof console !== 'undefined') console.warn('validateLevel: 修正品类 ' + c + ' 非 3 倍数');
+      }
+    }
+    if (lv.slots < 7) lv.slots = 7;
+    lv.totalItems = lv.items.length;
   }
 
   // 每日挑战：用日期做种子

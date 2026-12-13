@@ -34,7 +34,7 @@
   var tools = { undo: 3 };
   var streak = 0;
   var timeLeft = 0, lastTickSec = -1;
-  var ghostT = 0;
+  var ghostT = 0, swapT = 0;
   var loseReason = '';
   var pendingSign = null; // { reward, day }
 
@@ -114,7 +114,7 @@
     tools.undo = 3;
     timeLeft = level.timeLimit || 0;
     lastTickSec = -1;
-    ghostT = 0;
+    ghostT = 0; swapT = 0;
     loseReason = '';
   }
 
@@ -134,16 +134,27 @@
     titleT = 0; handT = 9;
     goal = { id: 'daily', text: '完成每日挑战赢金币' };
     tools.undo = 3;
-    timeLeft = 0; ghostT = 0; loseReason = '';
+    timeLeft = 0; ghostT = 0; swapT = 0; loseReason = '';
   }
 
-  // 变体初始化：冰封物品
+  // 变体初始化：冰封/背面/上锁物品
   function applyVariant() {
+    var pickable = sceneItems.slice();
+    CFG.shuffle(pickable);
+    var k = 0;
     if (level.variant.id === 'ice' && level.iceCount > 0) {
-      var alive = sceneItems.slice();
-      CFG.shuffle(alive);
-      for (var i = 0; i < Math.min(level.iceCount, alive.length); i++) {
-        alive[i].ice = 2;
+      for (var i = 0; i < Math.min(level.iceCount, pickable.length); i++) {
+        pickable[k++].ice = 2;
+      }
+    }
+    if (level.variant.id === 'flip' && level.flipCount > 0) {
+      for (var j = 0; j < Math.min(level.flipCount, pickable.length - k); j++) {
+        pickable[k++].flipBack = 1;
+      }
+    }
+    if (level.variant.id === 'lock' && level.lockCount > 0) {
+      for (var m = 0; m < Math.min(level.lockCount, pickable.length - k); m++) {
+        pickable[k++].locked = 1;
       }
     }
   }
@@ -245,6 +256,15 @@
           PF.sounds.error(); shake = 7;
           it.squish = 1;
           floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '被压住啦', color: theme.accents[0], life: 0.7, max: 0.7, size: 26 });
+        } else if (it.locked) {
+          it.locked = 0; it.squish = 1;
+          PF.sounds.unlock(); PF.vibrate(false);
+          spawnBurst(it.x, it.y, theme.accents[2], 10);
+          floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '🔓 已解锁！', color: theme.accents[2], life: 0.7, max: 0.7, size: 26 });
+        } else if (it.flipBack) {
+          it.flipBack = 0; it.squish = 1;
+          PF.sounds.flip(); PF.vibrate(false);
+          floatTexts.push({ x: it.x, y: it.y - it.r - 8, text: '翻开了！', color: theme.sub, life: 0.6, max: 0.6, size: 24 });
         } else if (it.ice > 0) {
           it.ice--; it.squish = 1;
           PF.sounds.ice(); PF.vibrate(false);
@@ -384,7 +404,12 @@
     coins += streakBonus;
 
     var bonus = 100 + levelNum * 20 + stars * 50;
-    score += bonus; coins += 10 + stars * 5;
+    score += bonus;
+    var coinGain = (10 + stars * 5) * (level.isBoss ? 3 : 1);
+    coins += coinGain;
+    if (level.isBoss) {
+      floatTexts.push({ x: DESIGN.W / 2, y: 730, text: '👑 BOSS 通关 · 金币x3！', color: '#FFB300', life: 1.2, max: 1.2, size: 34, bounce: true });
+    }
     Progress.totalStars = (Progress.totalStars || 0) + stars;
     Progress.streak = streak;
     saveProgress();
@@ -427,6 +452,26 @@
     PF.sounds.ghost();
   }
 
+  // ---------- 洗牌风暴：全场大洗牌 ----------
+  function bigSwap() {
+    var alive = [];
+    sceneItems.forEach(function (it) { if (it.alive && it.appear <= 0) alive.push(it); });
+    if (alive.length < 2) return;
+    CFG.shuffle(alive);
+    var cols = Math.ceil(Math.sqrt(alive.length * 1.5));
+    var areaW = DESIGN.W - 90;
+    var areaH = LAYOUT.sceneBottom - LAYOUT.sceneTop - 30;
+    alive.forEach(function (it, i) {
+      it.x = 45 + (areaW / cols) * (i % cols + 0.5) + (Math.random() - 0.5) * 30;
+      it.y = LAYOUT.sceneTop + 15 + (areaH / Math.ceil(alive.length / cols)) * (Math.floor(i / cols) + 0.5) + (Math.random() - 0.5) * 30;
+      it.layer = i;
+      it.squish = 0.8;
+    });
+    floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.38, text: '🌪 大洗牌！', color: theme.accents[3], life: 1.0, max: 1.0, size: 56, bounce: true });
+    PF.sounds.ghost();
+    PF.vibrate(false);
+  }
+
   // ---------- 提示 ----------
   function findHint() {
     // 优先：槽里已有 2 个同类，场上还有 1 个
@@ -434,7 +479,7 @@
     slots.forEach(function (s) { if (s) slotCnt[s.catId] = (slotCnt[s.catId] || 0) + 1; });
     for (var i = 0; i < sceneItems.length; i++) {
       var it = sceneItems[i];
-      if (it.alive && it.appear <= 0 && it.ice === 0 && !isCovered(i) && slotCnt[it.catId] >= 2) {
+      if (it.alive && it.appear <= 0 && it.ice === 0 && !it.flipBack && !it.locked && !isCovered(i) && slotCnt[it.catId] >= 2) {
         return [it];
       }
     }
@@ -442,7 +487,7 @@
     var byCat = {};
     for (var j = 0; j < sceneItems.length; j++) {
       var t = sceneItems[j];
-      if (t.alive && t.appear <= 0 && t.ice === 0 && !isCovered(j)) {
+      if (t.alive && t.appear <= 0 && t.ice === 0 && !t.flipBack && !t.locked && !isCovered(j)) {
         (byCat[t.catId] = byCat[t.catId] || []).push(t);
       }
     }
@@ -624,6 +669,11 @@
       ghostT += dt;
       if (ghostT >= level.ghostEvery) { ghostT = 0; ghostSwap(); }
     }
+    // 洗牌风暴变体
+    if (level && level.variant.id === 'swap') {
+      swapT += dt;
+      if (swapT >= level.swapEvery) { swapT = 0; bigSwap(); }
+    }
   }
 
   // ---------- 渲染 ----------
@@ -798,7 +848,7 @@
   function drawHeader(ctx) {
     ctx.fillStyle = '#fff';
     rr(ctx, 24, 34, 170, 58, 29); ctx.fill();
-    text(ctx, mode === 'daily' ? '每日挑战' : '第 ' + levelNum + ' 关', 44, 64, 30, theme.ink, 'left', 'bold');
+    text(ctx, mode === 'daily' ? '每日挑战' : (level && level.isBoss ? '👑 ' + levelNum : '第 ' + levelNum + ' 关'), 44, 64, 30, theme.ink, 'left', 'bold');
     text(ctx, String(score), DESIGN.W/2, 64, 44, theme.ink, 'center', 'bold');
     if (streak >= 2) {
       ctx.fillStyle = '#fff';
@@ -868,7 +918,24 @@
       ctx.globalAlpha = cov ? 0.45 : 1;
       ctx.font = (it.r * 1.02) + 'px sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(it.emoji, 0, 2);
+      if (it.flipBack) {
+        // 背面朝上：品类色圆 + 问号
+        ctx.fillStyle = colorOf(it);
+        ctx.beginPath(); ctx.arc(0, 0, it.r - 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold ' + (it.r * 0.9) + 'px sans-serif';
+        ctx.fillText('❓', 0, 2);
+      } else {
+        ctx.fillText(it.emoji, 0, 2);
+      }
+
+      // 挂锁覆盖层
+      if (it.locked && !it.flipBack) {
+        ctx.globalAlpha = 0.9;
+        ctx.font = (it.r * 0.62) + 'px sans-serif';
+        ctx.fillText('🔒', it.r * 0.52, -it.r * 0.52);
+        ctx.globalAlpha = cov ? 0.45 : 1;
+      }
 
       // 冰封覆盖层
       if (it.ice > 0 && !cov) {
@@ -1051,10 +1118,18 @@
     // 变体说明胶囊
     var tag = mode === 'daily' ? '全网同一天 同一布局' : variantTag(level.variant.id);
     if (tag) {
+      ctx.font = 'bold 24px sans-serif';
       var tw = ctx.measureText(tag).width;
       ctx.fillStyle = theme.accents[2];
       rr(ctx, -tw / 2 - 26, 48, tw + 52, 52, 26); ctx.fill();
       text(ctx, tag, 0, 75, 24, theme.ink, 'center', 'bold');
+      if (level.isBoss) {
+        var bt = '👑 BOSS 关 · 金币x3';
+        var bw2 = ctx.measureText(bt).width;
+        ctx.fillStyle = '#FFB300';
+        rr(ctx, -bw2 / 2 - 26, 112, bw2 + 52, 52, 26); ctx.fill();
+        text(ctx, bt, 0, 139, 24, '#fff', 'center', 'bold');
+      }
     }
     ctx.restore();
     ctx.globalAlpha = 1;
@@ -1064,7 +1139,11 @@
     if (id === 'ice') return '❄️ 冰封物品要点两下';
     if (id === 'timer') return '⏰ 限时 ' + (level.timeLimit || 0) + ' 秒';
     if (id === 'ghost') return '👻 物品会偷偷搬家';
+    if (id === 'flip') return '❓ 背面物品先翻开';
+    if (id === 'lock') return '🔒 上锁物品先解锁';
+    if (id === 'swap') return '🌪 周期性大洗牌';
     if (id === 'mega') return '🔥 疯狂仓库 · 双倍得分';
+    if (id === 'frenzy') return '⚡ 连击狂热 · 得分翻倍';
     return '';
   }
 
@@ -1073,7 +1152,8 @@
     var bob = Math.sin(t / 1.2 * Math.PI * 2) * 14;
     var target = null;
     for (var i = sceneItems.length - 1; i >= 0; i--) {
-      if (sceneItems[i].alive && !isCovered(i) && sceneItems[i].ice === 0) { target = sceneItems[i]; break; }
+      var si = sceneItems[i];
+      if (si.alive && !isCovered(i) && si.ice === 0 && !si.flipBack && !si.locked) { target = si; break; }
     }
     if (!target) return;
     ctx.globalAlpha = 0.9;
@@ -1206,6 +1286,7 @@
   function start() {
     loadProgress();
     PF.init();
+    PF.initSounds();
     PF.loadMuted();
     PF.onTouch(handleInput);
     checkSignin();

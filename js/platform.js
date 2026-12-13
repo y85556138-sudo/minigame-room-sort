@@ -112,7 +112,7 @@
     }
   }
 
-  // 音效（WebAudio 程序化合成，无需素材；支持静音开关）
+  // 音效：优先播放 audio/ 下真实音频文件（CC0/自产，见 README），失败回落到程序化合成
   var audioCtx = null;
   var muted = false;
 
@@ -125,7 +125,7 @@
   }
 
   function tone(freq, dur, type, vol, delay, endFreq) {
-    if (muted || IS_WX) return; // 微信端暂无音频文件，静默（见 README）
+    if (muted || IS_WX) return;
     if (!ensureAudio()) return;
     try {
       var t0 = audioCtx.currentTime + (delay || 0);
@@ -142,16 +142,32 @@
     } catch (e) {}
   }
 
-  function loadMuted() {
-    muted = getStorage('room_sort_muted', false) === true;
-  }
-  function toggleMuted() {
-    muted = !muted;
-    setStorage('room_sort_muted', muted);
-    return muted;
+  // 文件音效层
+  var SFX_NAMES = ['pick', 'match', 'combo', 'error', 'win', 'lose', 'ice', 'tick', 'ghost', 'coin', 'flip', 'unlock'];
+  var fileSounds = {};   // name -> { audio | wxCtx, ok }
+  var filesReady = false;
+
+  function initSounds() {
+    if (filesReady) return;
+    filesReady = true;
+    SFX_NAMES.forEach(function (name) {
+      try {
+        if (IS_WX) {
+          var c = wx.createInnerAudioContext({ useWebAudioImplement: true });
+          c.src = 'audio/' + name + '.wav';
+          c.volume = 0.85;
+          fileSounds[name] = { wxCtx: c, ok: true };
+        } else {
+          var a = new global.Audio('audio/' + name + '.wav');
+          a.preload = 'auto';
+          fileSounds[name] = { audio: a, ok: true };
+        }
+      } catch (e) { fileSounds[name] = { ok: false }; }
+    });
   }
 
-  var SOUNDS = {
+  // 合成回落（文件缺失/播放失败时）
+  var FALLBACK = {
     pick:  function () { tone(620, 0.07, 'sine', 0.07, 0, 880); },
     match: function () { [523, 659, 784].forEach(function (f, i) { tone(f, 0.16, 'triangle', 0.07, i * 0.05); }); },
     combo: function (n) {
@@ -164,8 +180,37 @@
     ice:   function () { tone(1400, 0.06, 'square', 0.05); tone(900, 0.09, 'square', 0.04, 0.05, 300); },
     tick:  function () { tone(1200, 0.05, 'square', 0.05); },
     ghost: function () { tone(400, 0.3, 'sine', 0.06, 0, 180); tone(500, 0.25, 'sine', 0.05, 0.12, 220); },
-    coin:  function () { tone(1319, 0.09, 'triangle', 0.07); tone(1568, 0.14, 'triangle', 0.06, 0.08); }
+    coin:  function () { tone(1319, 0.09, 'triangle', 0.07); tone(1568, 0.14, 'triangle', 0.06, 0.08); },
+    flip:  function () { tone(900, 0.05, 'square', 0.05, 0, 500); },
+    unlock:function () { tone(700, 0.06, 'square', 0.05); tone(1050, 0.08, 'triangle', 0.05, 0.07); }
   };
+
+  function playSound(name, arg) {
+    if (muted) return;
+    var f = fileSounds[name];
+    if (f && f.ok) {
+      try {
+        if (f.wxCtx) { f.wxCtx.stop(); f.wxCtx.play(); }
+        else { f.audio.currentTime = 0; f.audio.play().catch(function () { FALLBACK[name] && FALLBACK[name](arg); }); }
+        return;
+      } catch (e) { /* 落到回落 */ }
+    }
+    FALLBACK[name] && FALLBACK[name](arg);
+  }
+
+  function loadMuted() {
+    muted = getStorage('room_sort_muted', false) === true;
+  }
+  function toggleMuted() {
+    muted = !muted;
+    setStorage('room_sort_muted', muted);
+    return muted;
+  }
+
+  var SOUNDS = {};
+  SFX_NAMES.forEach(function (name) {
+    SOUNDS[name] = function (arg) { playSound(name, arg); };
+  });
 
   // 帧循环
   function loop(fn) {
@@ -211,6 +256,7 @@
     setStorage: setStorage,
     vibrate: vibrate,
     sounds: SOUNDS,
+    initSounds: initSounds,
     loadMuted: loadMuted,
     toggleMuted: toggleMuted,
     loop: loop,
