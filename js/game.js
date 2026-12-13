@@ -859,11 +859,15 @@
 
   function revive() {
     function doRevive() {
+      // 关键修复：复活不能删除槽内物品（会破坏"每品类总数≡0 mod3"不变量 → 后续必然死局）
+      // 改为把 3 个物品退回场上（与撤回同路径），物品守恒，局面必然可解
       var cnt = 0;
-      for (var s = 0; s < slots.length && cnt < 3; s++) if (slots[s]) { slots[s] = null; cnt++; }
+      for (var s = 0; s < slots.length && cnt < 3; s++) {
+        if (slots[s]) { returnSlot(s); cnt++; }
+      }
       state = STATE.PLAY;
       PF.sounds.pick();
-      floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.35, text: '复活成功！', color: theme.accents[4] || '#FF8E53', life: 1.0, max: 1.0, size: 48, bounce: true });
+      floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.35, text: '复活成功！退回 ' + cnt + ' 个物品', color: theme.accents[4] || '#FF8E53', life: 1.0, max: 1.0, size: 44, bounce: true });
     }
     if (Progress.revives > 0) {
       Progress.revives--; saveProgress();
@@ -1821,6 +1825,14 @@
       slots[0] = { catId: 'fruit', catIndex: 0, emoji: '🍎', color: '#FF6B6B' };
       slots[1] = { catId: 'veg', catIndex: 1, emoji: '🥦', color: '#4ECDC4' };
       checkMatches();
+    },
+    testRevive: function () { // 调试：模拟满槽失败后复活（验证物品退回场上）
+      if (state !== STATE.PLAY) return;
+      slots[0] = { catId: 'veg', catIndex: 0, emoji: '🥦', color: '#4ECDC4' };
+      slots[1] = { catId: 'fruit', catIndex: 1, emoji: '🍎', color: '#FF6B6B' };
+      slots[2] = { catId: 'veg', catIndex: 0, emoji: '🥕', color: '#4ECDC4' };
+      slots[3] = { catId: 'fruit', catIndex: 1, emoji: '🍉', color: '#FF6B6B' };
+      revive();
     },
     get state() { return state; }
   };
