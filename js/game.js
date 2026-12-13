@@ -490,6 +490,39 @@
     var full = true;
     for (var k = 0; k < slots.length; k++) if (!slots[k]) { full = false; break; }
     if (full) setTimeout(function () { if (state === STATE.PLAY) loseGame('full'); }, 350);
+    maybeRescue();
+  }
+
+  // 软锁兜底：场上已清空、槽里剩的物品凑不齐任何三元组 → 自动判胜（特殊道具收尾补偿）
+  var rescueArmed = false;
+  function maybeRescue() {
+    if (state !== STATE.PLAY) { rescueArmed = false; return; }
+    if (!boardEmpty() || !slotsStuck()) { rescueArmed = false; return; }
+    if (rescueArmed) return;
+    rescueArmed = true;
+    setTimeout(function () {
+      if (state !== STATE.PLAY || !boardEmpty() || !slotsStuck()) { rescueArmed = false; return; }
+      floatTexts.push({ x: DESIGN.W / 2, y: DESIGN.H * 0.38, text: '✨ 特殊道具帮你收尾！', color: '#FFB300', life: 1.2, max: 1.2, size: 44, bounce: true });
+      slots.forEach(function (s, i) { if (s) { anims.push({ type: 'tobox', t: i * 0.05, dur: 0.42, x0: slotX(i) + LAYOUT.slotSize / 2, y0: LAYOUT.slotTop + LAYOUT.slotSize / 2, x1: DESIGN.W / 2, y1: LAYOUT.boxTop + LAYOUT.boxH / 2, color: s.color, emoji: s.emoji }); slots[i] = null; } });
+      setTimeout(function () { if (state === STATE.PLAY) winGame(); rescueArmed = false; }, 520);
+    }, 400);
+  }
+
+  // 场上是否已无非特殊物品
+  function boardEmpty() {
+    for (var i = 0; i < sceneItems.length; i++) {
+      if (sceneItems[i].alive && !sceneItems[i].special) return false;
+    }
+    return true;
+  }
+
+  // 槽内物品是否已凑不齐任何三元组（每类 < 3 且至少有 1 个）
+  function slotsStuck() {
+    var cnt = {}, any = false;
+    slots.forEach(function (s) { if (s) { cnt[s.catId] = (cnt[s.catId] || 0) + 1; any = true; } });
+    if (!any) return false;
+    for (var c in cnt) if (cnt[c] >= 3) return false;
+    return true;
   }
 
   function clearGroup(idxs, box) {
@@ -665,8 +698,14 @@
     PF.sounds.combo(3);
     var byCat = {};
     sceneItems.forEach(function (it) { if (it.alive && !it.special) (byCat[it.catId] = byCat[it.catId] || []).push(it); });
+    // 关键：槽里已有的品类不能炸（否则槽内残留凑不齐 3 → 死局），保护"每品类 3 的倍数"不变量
+    var slotCats = {};
+    slots.forEach(function (s) { if (s) slotCats[s.catId] = 1; });
     var best = null;
-    for (var c in byCat) if (!best || byCat[c].length > best.length) best = byCat[c];
+    for (var c in byCat) {
+      if (slotCats[c]) continue;
+      if (!best || byCat[c].length > best.length) best = byCat[c];
+    }
     if (best && best.length >= 3) {
       var three = best.slice(0, 3);
       var box = null;
@@ -686,6 +725,7 @@
       }
       score += 90;
       setTimeout(function () {
+        checkMatches(); // 兜底软锁检测（含自动判胜）
         var remain = 0, inSlots = 0;
         sceneItems.forEach(function (i) { if (i.alive && !i.special) remain++; });
         slots.forEach(function (s) { if (s) inSlots++; });
@@ -694,6 +734,7 @@
     } else {
       coins += 10;
       floatTexts.push({ x: bomb.x, y: bomb.y - 40, text: '+10 🪙', color: '#FFB300', life: 0.9, max: 0.9, size: 30 });
+      setTimeout(function () { checkMatches(); }, 450);
     }
   }
 
@@ -1000,6 +1041,7 @@
   // ---------- 更新 ----------
   function update(dt) {
     time += dt;
+    maybeRescue(); // 死局兜底：无需点击也能自动触发
     if (titleT < 4) titleT += dt;
     if (handT < 8) handT += dt;
     if (shake > 0) shake = Math.max(0, shake - dt * 34);
@@ -1773,6 +1815,13 @@
     STATE: STATE,
     jump: function (n) { startLevel(n); }, // 调试/测试用
     forceWin: function () { if (state === STATE.PLAY) winGame(); }, // 调试/测试用
+    forceStuck: function () { // 调试：模拟炸弹破坏不变量后的死局（场上清空+槽里2个不同类）
+      if (state !== STATE.PLAY) return;
+      sceneItems.forEach(function (it) { if (it.alive) it.alive = false; });
+      slots[0] = { catId: 'fruit', catIndex: 0, emoji: '🍎', color: '#FF6B6B' };
+      slots[1] = { catId: 'veg', catIndex: 1, emoji: '🥦', color: '#4ECDC4' };
+      checkMatches();
+    },
     get state() { return state; }
   };
 })(typeof wx !== 'undefined' ? globalThis : window);
