@@ -11,7 +11,9 @@
   var PF = global.Platform;
   var DESIGN = CFG.DESIGN;
 
-  var STATE = { PLAY: 0, WIN: 1, LOSE: 2, MENU: 3, SIGN: 4 };
+  var STATE = { PLAY: 0, WIN: 1, LOSE: 2, MENU: 3, SIGN: 4, NOTICE: 5, PRIVACY: 6 };
+  // NOTICE：首次启动合规告知（健康游戏忠告 + 适龄提示 + 隐私摘要）
+  // PRIVACY：菜单内可再次查看的完整隐私政策
   var state = STATE.PLAY;
   var menuPage = 0; // 菜单：0 主菜单 1 图鉴成就
   var mode = 'level'; // 'level' | 'daily'
@@ -37,6 +39,21 @@
   var ghostT = 0, swapT = 0;
   var loseReason = '';
   var pendingSign = null; // { reward, day }
+  var prevStateBeforePrivacy = STATE.MENU; // 打开隐私页前的状态，用于返回
+
+  // ---------- 合规文案（提审要求：健康游戏忠告 / 适龄提示 / 隐私政策）----------
+  var HEALTH_ADMONITION = '健康游戏忠告：抵制不良游戏，拒绝盗版游戏。注意自我保护，谨防受骗上当。适度游戏益脑，沉迷游戏伤身。合理安排时间，享受健康生活。';
+  var AGE_RATING = '适龄提示：8+（本游戏为休闲益智类，适合 8 岁及以上玩家）';
+  var PRIVACY_LINES = [
+    '《疯狂收纳大师》隐私政策摘要',
+    '1. 本游戏为单机休闲游戏，不收集、不上传任何个人信息。',
+    '2. 游戏进度、金币、签到等数据仅保存在您的设备本地，不会上传服务器。',
+    '3. 我们不申请任何系统权限（不含位置、通讯录、相册、麦克风等）。',
+    '4. 游戏中可能出现激励视频广告，由微信广告平台提供；观看与否完全由您自主选择。',
+    '5. 本游戏不含内购、充值与虚拟支付功能。',
+    '6. 如您清除微信数据，本地进度将一并清除且无法恢复。',
+    '如需完整政策或联系我们，请通过小游戏官方渠道反馈。'
+  ];
 
   // v5：狂热时刻 / 整洁连击 / 特殊物品 / 前后对比 / 皮肤
   var fever = 0, feverT = 0, tidyChain = 0;
@@ -383,6 +400,24 @@
   // 只响应按下，避免 pointerup 重复触发（点击菜单按钮后同位置误触下一层）。
   function handleInput(p, phase) {
     if (phase === 'end' || phase === 'move') return;
+    if (state === STATE.NOTICE) {
+      // 首次合规告知：点任意处确认（按钮区域高亮引导）
+      if (hit(p, DESIGN.W / 2 - 220, 1010, 440, 96)) {
+        PF.setStorage('room_sort_notice_ok', true);
+        PF.sounds.pick();
+        checkSignin(); // 同意后再走签到流程（签到会设置 state）
+        if (state === STATE.NOTICE || state === undefined) state = STATE.PLAY;
+      }
+      return;
+    }
+    if (state === STATE.PRIVACY) {
+      // 隐私政策页：点返回按钮回到上一状态
+      if (hit(p, DESIGN.W / 2 - 200, 1150, 400, 72)) {
+        state = prevStateBeforePrivacy;
+        PF.sounds.pick();
+      }
+      return;
+    }
     if (state === STATE.SIGN) {
       if (hit(p, DESIGN.W / 2 - 200, 850, 400, 92)) claimSign();
       return;
@@ -823,7 +858,7 @@
           }
         });
         taskProg('usetool', 1);
-      });
+      }, 'shuffle');
       return;
     }
     // 提示：优先消耗提示券，没有再看广告
@@ -842,19 +877,60 @@
         Progress.hints--; saveProgress();
         doHint(); taskProg('usetool', 1);
       } else {
-        showAd(function () { doHint(); taskProg('usetool', 1); });
+        showAd(function () { doHint(); taskProg('usetool', 1); }, 'hint');
       }
       return;
     }
   }
 
-  function showAd(onReward) {
-    if (PF.IS_WX && global.wx.createRewardedVideoAd) {
-      var ad = wx.createRewardedVideoAd({ adUnitId: 'adunit-REPLACE-ME' });
-      ad.show().catch(function () { return ad.load().then(function () { return ad.show(); }); });
-      var cb = function (res) { if (res && res.isEnded) onReward(); ad.offClose(cb); };
-      ad.onClose(cb);
-    } else { onReward(); }
+  // ---------- 激励视频广告（合规：玩家主动触发 + 失败降级 + 频次保护）----------
+  var rewardAd = null;         // 微信激励视频实例全局复用（官方建议单例）
+  var adCloseHandler = null;   // 当前关闭回调，避免重复绑定
+  var adSceneCount = {};       // 本会话各场景已播放计数
+
+  function adConfigured() {
+    var A = CFG.ADS || {};
+    var id = A.rewardUnitId || '';
+    return A.enabled !== false && PF.IS_WX && global.wx.createRewardedVideoAd &&
+           id && id.indexOf('REPLACE') < 0;
+  }
+
+  function showAd(onReward, scene) {
+    scene = scene || 'shuffle';
+    var A = CFG.ADS || {};
+    // 场景开关 / 频次保护 / 未配置真实广告位 → 直接发奖励，保证不卡关
+    if (A.scenes && A.scenes[scene] === false) { onReward(); return; }
+    var used = adSceneCount[scene] || 0;
+    var cap = A.maxPerScenePerSession || 8;
+    if (!adConfigured() || used >= cap) { onReward(); return; }
+
+    try {
+      if (!rewardAd) {
+        rewardAd = wx.createRewardedVideoAd({ adUnitId: A.rewardUnitId });
+      }
+      // 每次重新绑定关闭回调（先解绑旧的，防止多次触发奖励）
+      if (adCloseHandler) { rewardAd.offClose(adCloseHandler); adCloseHandler = null; }
+      adCloseHandler = function (res) {
+        // 合规：只有完整看完（isEnded）才发奖励；中途关闭不发
+        if (res && res.isEnded) {
+          adSceneCount[scene] = (adSceneCount[scene] || 0) + 1;
+          onReward();
+        } else {
+          floatTexts.push({ x: DESIGN.W/2, y: DESIGN.H*0.42, text: '看完视频才能拿到奖励哦', color: theme.sub, life: 1.2, max: 1.2, size: 24 });
+        }
+        rewardAd.offClose(adCloseHandler); adCloseHandler = null;
+      };
+      rewardAd.onClose(adCloseHandler);
+      // 先尝试展示，失败则加载后再展示；仍失败则降级发奖励，绝不卡住玩家
+      rewardAd.show().catch(function () {
+        return rewardAd.load().then(function () { return rewardAd.show(); });
+      }).catch(function () {
+        if (adCloseHandler) { rewardAd.offClose(adCloseHandler); adCloseHandler = null; }
+        onReward();
+      });
+    } catch (e) {
+      onReward();
+    }
   }
 
   function revive() {
@@ -873,7 +949,7 @@
       Progress.revives--; saveProgress();
       doRevive();
     } else {
-      showAd(doRevive);
+      showAd(doRevive, 'revive');
     }
   }
 
@@ -911,7 +987,9 @@
     } else if (menuPage === 2) {
       shopClick(p);
     } else {
-      if (hit(p, 30, 40, 100, 60) || hit(p, DESIGN.W/2 - 200, 1150, 400, 60)) { menuPage = 0; PF.sounds.pick(); return; }
+      if (hit(p, 30, 40, 100, 60)) { menuPage = 0; PF.sounds.pick(); return; }
+      if (hit(p, DESIGN.W/2 - 200, 1210, 400, 60)) { prevStateBeforePrivacy = STATE.MENU; state = STATE.PRIVACY; PF.sounds.pick(); return; }
+      if (hit(p, DESIGN.W/2 - 200, 1150, 400, 60)) { menuPage = 0; PF.sounds.pick(); return; }
     }
   }
 
@@ -1162,6 +1240,8 @@
     if (state === STATE.LOSE) drawLose(ctx);
     if (state === STATE.MENU) { drawMenu(ctx); drawParticles(ctx); drawFloatTexts(ctx); }
     if (state === STATE.SIGN) drawSign(ctx);
+    if (state === STATE.NOTICE) drawNotice(ctx);
+    if (state === STATE.PRIVACY) drawPrivacy(ctx);
 
     if (titleT < 3.6 && (state === STATE.PLAY || state === STATE.MENU)) drawTitle(ctx);
     if (state === STATE.PLAY && handT < 6) drawHand(ctx);
@@ -1845,7 +1925,7 @@
     panel(ctx, 380, 730);
     text(ctx, loseReason === 'timeout' ? '时间到！' : '格子满啦！', DESIGN.W/2, 470, 54, theme.accents[0], 'center', 'bold');
     text(ctx, loseReason === 'timeout' ? '差一点点，看广告续命 20 秒' : '看广告清空 3 格，马上翻盘', DESIGN.W/2, 540, 28, theme.sub, 'center');
-    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[4] || '#FF8E53', Progress.revives > 0 ? '💖 复活券复活（剩' + Progress.revives + '张）' : '📺 免费复活');
+    jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[4] || '#FF8E53', Progress.revives > 0 ? '💖 复活券复活（剩' + Progress.revives + '张）' : '📺 看视频免费复活');
     jellyBtn(ctx, DESIGN.W/2 - 200, 960, 400, 78, theme.accents[1], mode === 'daily' ? '重新挑战' : '重新挑战');
     text(ctx, mode === 'daily' ? '返回关卡模式' : '回到第 1 关', DESIGN.W/2, 1093, 26, theme.sub, 'center');
   }
@@ -1867,7 +1947,7 @@
     } else if (menuPage === 2) {
       drawShop(ctx);
     } else {
-      panel(ctx, 330, 900);
+      panel(ctx, 330, 960);
       text(ctx, '🏆 图鉴与成就', DESIGN.W/2, 400, 44, theme.ink, 'center', 'bold');
       var rows = [
         ['最高关卡', (Progress.maxLevel || 1) + ' 关'],
@@ -1916,7 +1996,8 @@
         text(ctx, d2.label, x + 24, by0 + 20, 15, theme.sub, 'center');
         if (d2.n > 0) text(ctx, String(d2.n), x + 24, by0 - h2 - 12, 15, theme.ink, 'center', 'bold');
       });
-      text(ctx, '返回', DESIGN.W/2, 1190, 26, theme.sub, 'center');
+      text(ctx, '返回', DESIGN.W/2, 1180, 26, theme.sub, 'center');
+      text(ctx, '📄 隐私政策 / 用户协议', DESIGN.W/2, 1230, 24, theme.sub, 'center');
     }
   }
 
@@ -1934,6 +2015,72 @@
     jellyBtn(ctx, DESIGN.W/2 - 200, 850, 400, 92, theme.accents[0], '领取奖励');
   }
 
+  // ---------- 合规告知首屏（健康游戏忠告 + 适龄提示 + 隐私摘要）----------
+  function drawNotice(ctx) {
+    ctx.fillStyle = '#F7F4FB';
+    ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
+    // 顶部装饰
+    var g = ctx.createLinearGradient(0, 0, 0, 300);
+    g.addColorStop(0, theme.bg1); g.addColorStop(1, theme.bg2);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, DESIGN.W, 300);
+    ctx.font = '110px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🧺', DESIGN.W/2, 170);
+    text(ctx, '疯狂收纳大师', DESIGN.W/2, 285, 48, theme.ink, 'center', 'bold');
+
+    softPanel(ctx, 40, 340, DESIGN.W - 80, 620, 28);
+    // 适龄提示徽标
+    ctx.fillStyle = '#4CAF50';
+    rr(ctx, DESIGN.W/2 - 90, 380, 180, 62, 31); ctx.fill();
+    text(ctx, '适龄提示  8+', DESIGN.W/2, 411, 30, '#fff', 'center', 'bold');
+
+    text(ctx, '健康游戏忠告', DESIGN.W/2, 480, 30, theme.ink, 'center', 'bold');
+    ctx.font = '24px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = theme.sub; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    var lines = ['抵制不良游戏，拒绝盗版游戏。', '注意自我保护，谨防受骗上当。',
+                 '适度游戏益脑，沉迷游戏伤身。', '合理安排时间，享受健康生活。'];
+    lines.forEach(function (ln, i) { ctx.fillText(ln, DESIGN.W/2, 530 + i * 42); });
+
+    text(ctx, '隐私说明', DESIGN.W/2, 720, 28, theme.ink, 'center', 'bold');
+    ctx.font = '22px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = theme.sub;
+    ctx.fillText('本游戏为单机游戏，不收集任何个人信息', DESIGN.W/2, 765);
+    ctx.fillText('进度仅保存在本机，不含内购充值', DESIGN.W/2, 800);
+    ctx.fillText('广告由您自主选择观看，可随时静音', DESIGN.W/2, 835);
+
+    jellyBtn(ctx, DESIGN.W/2 - 220, 1010, 440, 96, theme.accents[0], '我已阅读并同意 · 开始游戏');
+    text(ctx, '点击开始即表示同意《用户协议》与《隐私政策》', DESIGN.W/2, 1140, 20, theme.sub, 'center');
+  }
+
+  // ---------- 隐私政策全文（菜单内可再次查看）----------
+  function drawPrivacy(ctx) {
+    ctx.fillStyle = 'rgba(30,28,40,0.55)';
+    ctx.fillRect(0, 0, DESIGN.W, DESIGN.H);
+    softPanel(ctx, 30, 90, DESIGN.W - 60, 1090, 28);
+    text(ctx, '隐私政策', DESIGN.W/2, 160, 42, theme.ink, 'center', 'bold');
+    ctx.font = '23px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = theme.sub; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    var y = 240;
+    PRIVACY_LINES.forEach(function (ln, i) {
+      ctx.fillStyle = i === 0 ? theme.ink : theme.sub;
+      ctx.font = (i === 0 ? 'bold ' : '') + '23px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+      wrapText(ctx, ln, 70, y, DESIGN.W - 140, 34);
+      y += (i === 0 ? 48 : 92);
+    });
+    jellyBtn(ctx, DESIGN.W/2 - 200, 1150, 400, 72, theme.accents[2], '返回', theme.ink);
+  }
+
+  // 简易中文换行（按字符宽度折行）
+  function wrapText(ctx, str, x, y, maxW, lineH) {
+    var line = '';
+    for (var i = 0; i < str.length; i++) {
+      var test = line + str[i];
+      if (ctx.measureText(test).width > maxW && line) {
+        ctx.fillText(line, x, y); line = str[i]; y += lineH;
+      } else { line = test; }
+    }
+    if (line) ctx.fillText(line, x, y);
+  }
+
   // ---------- 启动 ----------
   function start() {
     loadProgress();
@@ -1941,7 +2088,13 @@
     PF.initSounds();
     PF.loadMuted();
     PF.onTouch(handleInput);
-    checkSignin();
+    // 合规：首次启动先展示健康游戏忠告/适龄提示/隐私摘要，确认后再进入（含签到）
+    if (PF.getStorage('room_sort_notice_ok', false) === true) {
+      checkSignin();
+      if (state !== STATE.SIGN) state = STATE.PLAY;
+    } else {
+      state = STATE.NOTICE;
+    }
     PF.loop(function (dt) { if (frozen) return; update(dt); render(); });
   }
 
@@ -1960,6 +2113,8 @@
       slots[1] = { catId: 'veg', catIndex: 1, emoji: '🥦', color: '#4ECDC4' };
       checkMatches();
     },
+    showNotice: function () { state = STATE.NOTICE; }, // 调试/验收：强制显示合规告知页
+    showPrivacy: function () { prevStateBeforePrivacy = state; state = STATE.PRIVACY; }, // 调试/验收：强制显示隐私政策
     testRevive: function () { // 调试：模拟满槽失败后复活（验证物品退回场上）
       if (state !== STATE.PLAY) return;
       slots[0] = { catId: 'veg', catIndex: 0, emoji: '🥦', color: '#4ECDC4' };
