@@ -1,0 +1,13 @@
+{
+  "compileType": "game",
+  "appid": "touristappid",
+  "projectname": "疯狂收纳大师",
+  "description": "Room Sort 分类收纳小游戏 - 程序化矢量绘制，零版权素材风险",
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "postcss": true,
+    "minified": true
+  },
+  "libVersion": "3.5.0"
+}
