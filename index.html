@@ -11,19 +11,40 @@
 </head>
 <body>
 <canvas id="gameCanvas"></canvas>
-<script src="js/config.js?v=15"></script>
-<script src="js/platform.js?v=15"></script>
-<script src="js/game.js?v=15"></script>
+<script src="js/config.js?v=18"></script>
+<script src="js/platform.js?v=18"></script>
+<script src="js/game.js?v=18"></script>
 <script>
   // 浏览器预览环境不需要 wx，platform.js 自动走 DOM 分支
   window.onerror = function (msg, src, line) { document.title = 'ERR: ' + msg + ' @' + (src||'').split('/').pop() + ':' + line; };
-  window.addEventListener('resize', function(){ location.reload(); });
+  var _lw = window.innerWidth, _lh = window.innerHeight;
+  window.addEventListener('resize', function () {
+    // 尺寸真正变化才重载（无头截图/浏览器初始化会触发假 resize，防止无限重载）
+    if (Math.abs(window.innerWidth - _lw) > 2 || Math.abs(window.innerHeight - _lh) > 2) {
+      _lw = window.innerWidth; _lh = window.innerHeight;
+      location.reload();
+    }
+  });
   Game.start();
   var dbgLevel = location.search.match(/level=(\d+)/);
   if (dbgLevel) Game.jump(parseInt(dbgLevel[1], 10));
   if (location.search.indexOf('autowin=1') >= 0) setTimeout(function () { Game.forceWin(); }, 2500);
   if (location.search.indexOf('stuck=1') >= 0) setTimeout(function () { Game.forceStuck(); }, 2500);
   if (location.search.indexOf('revive=1') >= 0) setTimeout(function () { Game.testRevive(); }, 2500);
+  var dbgFreeze = location.search.match(/freeze=(\d+)/);
+  if (dbgFreeze) setTimeout(function () { Game.freeze(); }, parseInt(dbgFreeze[1], 10));
+  // snap=Ms：定格并把画布导出为静态 <img> 页（供无头截图诊断渲染）
+  var dbgSnap = location.search.match(/snap=(\d+)/);
+  if (dbgSnap) setTimeout(function () {
+    Game.freeze();
+    if (Game.probe) Game.probe(); // 可选探针（调试 emoji 用，不存在则跳过）
+    var img = document.createElement('img');
+    img.src = document.getElementById('gameCanvas').toDataURL('image/png');
+    img.style.maxWidth = '100%';
+    document.body.innerHTML = '';
+    document.body.style.background = '#111318';
+    document.body.appendChild(img);
+  }, parseInt(dbgSnap[1], 10));
 </script>
 </body>
 </html>
